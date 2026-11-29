@@ -105,6 +105,7 @@ jobs:
     # The check name is API: callers' required checks read `<job> / Test`.
     name: Test
     runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 30
     # No `permissions` block, for the same reason as python.yml: a pinned
     # `contents: read` here would make coverage-pr-comment's
     # `pull-requests: write` unobtainable whatever the caller grants.

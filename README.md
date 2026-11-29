@@ -16,6 +16,17 @@ Reusable GitHub Actions workflows, called from other repositories via `workflow_
 | [`release.yml`](.github/workflows/release.yml) | Semver tagging on CD: bumps from conventional commits, pushes the tag, creates a GitHub release |
 | [`codeql.yml`](.github/workflows/codeql.yml) | Code scanning: CodeQL static analysis, one job per language, results in the Security tab |
 
+Every job here sets `timeout-minutes` (v1.40.0+), so a hang fails in
+minutes or an hour or two rather than GitHub's six. A job that calls one of
+these can't set its own, so these are the limits, sized at several times the
+slowest real run. 30 for a test suite, CodeQL or `terraform test`; 20 for
+pre-commit and validate; 10 or less for gates, reports, releases and unlocks.
+The steps that report a failure get a **step** limit inside a looser job
+one, because a job that hits its own limit ends *cancelled* and skips its
+reporting steps: the Deploy step 60 (job 75), an image build 60 (job 75),
+Terraform plan 30 and apply 90 (job 150). A hang there still opens its
+`deploy-failed`, `build-failed` or Terraform failure issue.
+
 ## Toolchain from mise
 
 (v1.26.0+) A repo with a `mise.toml` (or `.mise.toml`) at its root gets its tools from it in `terraform.yml`, `terraform-deploy.yml`, `terraform-unlock.yml`, `pre-commit.yml`, `python.yml` and (v1.26.1+, Terraform only) `container-apps-deploy.yml`: each job runs [`jdx/mise-action`](https://github.com/jdx/mise-action) (tools cached between runs) and skips its own setup steps. The same file pins the tools on a developer's machine, so CI runs what you run. With a `mise.lock` alongside, mise installs with `--locked`, checking every download against the recorded checksum.

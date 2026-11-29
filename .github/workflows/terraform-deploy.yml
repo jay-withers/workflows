@@ -151,6 +151,7 @@ jobs:
   deploy:
     name: ${{ inputs.apply && 'Apply' || inputs.drift && 'Drift' || 'Plan' }} (${{ inputs.environment }})
     runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 150 # backstop; the plan and apply steps' own limits fire first
     environment: ${{ inputs.github-environment || inputs.environment }}
     # No permissions block, deliberately: the job inherits the caller's grant.
     # A PR caller grants `pull-requests: write` for the plan comment and an
@@ -340,6 +341,9 @@ jobs:
       # lock timeout covers a PR plan overlapping an apply on main.
       - name: Terraform plan
         id: plan
+        # Step limits, not just the job's: a hang fails the step, so the
+        # failure issue and drift event below still run.
+        timeout-minutes: 30
         env:
           TF_ENVIRONMENT: ${{ inputs.environment }}
           ENVIRONMENT_FILES: ${{ inputs.environment-files }}
@@ -451,6 +455,10 @@ jobs:
 
       - name: Terraform apply
         if: inputs.apply && steps.plan.outputs.has-changes == 'true'
+        # Generous: an Azure gateway can take 45 minutes, and a killed apply
+        # leaves the state locked (manual-terraform-unlock clears it). This
+        # only stops a hang running for GitHub's six hours.
+        timeout-minutes: 90
         env:
           GITHUB_TOKEN: ${{ secrets.TF_GITHUB_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

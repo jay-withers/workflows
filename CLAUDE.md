@@ -97,6 +97,24 @@ the way it is. Read it before changing the workflow, and keep it current.
   CodeQL scans this repo's workflows for exactly that, and high/critical
   alerts block merges.
 
+## Decisions not to re-litigate
+
+- **Fixed `timeout-minutes` per job, no input to change them** (2026-11-29).
+  A caller job can't set `timeout-minutes` on a `uses:` call, so the limits
+  live here, at least 6 times the slowest real run (an apply took 2.6
+  minutes, a deploy 5, security-testing's image build 6). Add an input
+  only when a real caller needs longer.
+- **The steps that report a failure have a step limit inside the job's.**
+  A job that hits `timeout-minutes` ends *cancelled*, and the issue and
+  event steps skip on `cancelled` (rightly, for a person's cancel). A step
+  that hits its limit fails instead, so they run. Keep the step limit below
+  the job's. Terraform apply gets 90, because some Azure resources take 45
+  minutes and a killed apply leaves the state locked
+  (`manual-terraform-unlock` clears it).
+- The rules in "Rules that are easy to break" above are decisions too: check
+  names, permissions from the caller, `secrets: inherit`, never cancelling an
+  apply. Don't re-open them in a review.
+
 ## Verifying a change
 
 There is no test suite, apart from `tests/go`, `tests/node` and

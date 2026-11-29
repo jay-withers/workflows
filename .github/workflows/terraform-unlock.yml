@@ -66,6 +66,7 @@ jobs:
   unlock:
     name: Unlock (${{ inputs.environment }})
     runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
     environment: ${{ inputs.github-environment || inputs.environment }}
     # No permissions block: the job inherits the caller's grant, as in
     # terraform-deploy.yml.

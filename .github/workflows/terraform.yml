@@ -49,6 +49,7 @@ jobs:
   changes:
     name: Detect changes
     runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
     permissions:
       pull-requests: read
     outputs:
@@ -71,6 +72,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.terraform == 'true'
     runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 20
     strategy:
       # Off so each directory reports independently rather than the first
       # failure masking the rest.
@@ -158,6 +160,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.terraform == 'true' && inputs.test-directories != '[]'
     runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -241,6 +244,7 @@ jobs:
     needs: [validate, test]
     if: always()
     runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
     steps:
       - name: Verify Terraform jobs
         env:
