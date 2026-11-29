@@ -132,6 +132,7 @@ jobs:
   build:
     name: Build ${{ matrix.image.name }}
     runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 75 # backstop; the build step's own limit fires first
     strategy:
       # Off so every image reports independently: the first broken Dockerfile
       # must not hide whether the others are broken too.
@@ -254,6 +255,9 @@ jobs:
 
       - name: Build ${{ matrix.image.name }} for ${{ inputs.platforms }}
         id: build
+        # A hang fails the build (so the report job still opens its issue)
+        # rather than cancelling it. Sized for an emulated multi-arch build.
+        timeout-minutes: 60
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.image.context }}
@@ -673,6 +677,7 @@ jobs:
       && github.event_name != 'pull_request'
       && needs.build.result != 'cancelled' && needs.build.result != 'skipped'
     runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
     continue-on-error: true
     steps:
       - name: Report the outcome as an issue

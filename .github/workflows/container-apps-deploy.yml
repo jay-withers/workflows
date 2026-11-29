@@ -156,6 +156,7 @@ jobs:
   gate:
     name: Gate (${{ inputs.environment }})
     runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 10
     concurrency:
       group: container-apps-deploy-gate-${{ github.repository }}-${{ inputs.environment }}-${{ inputs.app }}
       cancel-in-progress: false
@@ -370,6 +371,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.deploy == 'true'
     runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 75 # backstop; the Deploy step's own limit fires first
     environment: ${{ inputs.environment }}
     # No permissions block, deliberately: the job inherits the caller's grant,
     # which must include `id-token: write` and `contents: read`.
@@ -579,6 +581,10 @@ jobs:
 
       - name: Deploy
         id: deploy
+        # A hang fails this step rather than cancelling the job, so the issue
+        # and Deployments_CL steps below still run. Worst real case: deploy,
+        # smoke (apps 5 min each, jobs 10), rollback, smoke again.
+        timeout-minutes: 60
         env:
           TARGET: ${{ inputs.target }}
           SMOKE_TARGET: ${{ inputs.smoke-target }}
