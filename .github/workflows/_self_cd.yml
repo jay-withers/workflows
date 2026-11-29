@@ -7,6 +7,10 @@ on:
     branches:
       - main
 
+# Read-only by default; the release job widens to contents: write.
+permissions:
+  contents: read
+
 jobs:
   release:
     uses: ./.github/workflows/release.yml
