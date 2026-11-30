@@ -353,7 +353,7 @@ jobs:
         run: |
           go run github.com/boumenot/gocover-cobertura@v1.5.0 < coverage.out > coverage.xml
           status=0
-          uv tool run diff-cover@11.0.4 coverage.xml \
+          uv tool run diff-cover@11.0.5 coverage.xml \
             --compare-branch=HEAD^1 --fail-under="$DIFF_COVERAGE" \
             --format markdown:diff-coverage.md || status=$?
           if [ ! -f diff-coverage.md ]; then
