@@ -361,7 +361,7 @@ jobs:
             exit 1
           fi
           status=0
-          uv tool run diff-cover@11.0.4 "$COVERAGE_FILE" \
+          uv tool run diff-cover@11.0.5 "$COVERAGE_FILE" \
             --compare-branch=HEAD^1 --fail-under="$DIFF_COVERAGE" \
             --format markdown:diff-coverage.md || status=$?
           if [ ! -f diff-coverage.md ]; then
