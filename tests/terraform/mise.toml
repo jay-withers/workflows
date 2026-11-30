@@ -1,0 +1,5 @@
+# The Terraform that _self_ci.yml's terraform.yml self-test runs. terraform.yml
+# sets mise up in each module's directory, so this fixture pins its own;
+# mise merges it with the repository root's tools.
+[tools]
+terraform = "1.17.2"
