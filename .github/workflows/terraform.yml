@@ -253,22 +253,34 @@ jobs:
   # Single always-reporting job for the caller to mark as its required status
   # check. Fails only if validate or test actually failed — skipped (the PR
   # touches no Terraform) counts as success, so non-Terraform PRs are not
-  # blocked. The check context the caller must require is
+  # blocked; a cancelled job, or a failed change detection, fails it. The check context the caller must require is
   # "<caller job id> / Terraform".
   terraform:
     name: Terraform
-    needs: [validate, test]
+    needs: [changes, validate, test]
     if: always()
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 5
     steps:
+      # Skipped is success only when the path filter itself ran: a failed
+      # changes job skips validate and test too, and that must not pass. A
+      # cancelled leg (timeout, lost runner) validated nothing, so it fails.
       - name: Verify Terraform jobs
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
           VALIDATE_RESULT: ${{ needs.validate.result }}
           TEST_RESULT: ${{ needs.test.result }}
         run: |
-          echo "validate=$VALIDATE_RESULT test=$TEST_RESULT"
-          if [ "$VALIDATE_RESULT" = "failure" ] || [ "$TEST_RESULT" = "failure" ]; then
-            echo "::error::A Terraform job failed."
+          echo "changes=$CHANGES_RESULT validate=$VALIDATE_RESULT test=$TEST_RESULT"
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::Detecting Terraform changes did not succeed ($CHANGES_RESULT)."
             exit 1
           fi
+          for result in "$VALIDATE_RESULT" "$TEST_RESULT"; do
+            case "$result" in
+              failure | cancelled)
+                echo "::error::A Terraform job did not pass ($result)."
+                exit 1
+                ;;
+            esac
+          done

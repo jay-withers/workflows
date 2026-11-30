@@ -87,7 +87,7 @@ Notes:
 - The caller must grant the calling job `pull-requests: read`; the path filter that decides whether the PR touches Terraform runs inside this workflow.
 - Path filtering lives inside this workflow rather than on the caller's trigger, so the workflow always runs and the gate job always reports. A workflow skipped by a top-level paths filter leaves its required check pending and blocks the merge. The filter matches `terraform/**`, `.terraform-version`, `mise.toml`, `.mise.toml` and `.github/workflows/ci-terraform.yml`. A module elsewhere never matches it, so pass `filter-paths: false` (v1.41.0+) and validate runs on every event, push included; the filter isn't run at all then, and the `changed` output is empty.
 - mise is set up in each module's directory (v1.41.0+), as `go.yml` does, so a module can pin a tool in its own `mise.toml` (with or without one at the root) and still inherit the root's. A repo with only a root `mise.toml` sees no change.
-- The gate job treats *skipped* as success, so a PR touching no Terraform is not blocked.
+- The gate job treats *skipped* as success, so a PR touching no Terraform is not blocked. It fails when a job was cancelled or the change detection itself failed (v1.41.0+), since neither validated anything.
 - **The `changed` output exposes the path filter's verdict**, so a caller that keeps a Terraform job this workflow will not run — a credentialled `plan`, typically — can gate it on the same filter rather than declaring a second `dorny/paths-filter` that drifts. The cost is ordering: `needs:` waits for the whole called workflow, so such a job starts after `validate` finishes instead of beside it.
 
   ```yaml
