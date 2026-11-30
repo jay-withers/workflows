@@ -115,8 +115,8 @@ the way it is. Read it before changing the workflow, and keep it current.
 - **`scripts/smoke.sh` keeps its Playwright fallback** (2026-11-30).
   Dropping it so the job env is the only pin was suggested. But one Renovate
   rule (`renovate.json`, `SMOKE_PLAYWRIGHT_VERSION`) moves both pins in the
-  same PR, and the fallback is what an app's local `make smoke` with
-  `SMOKE_BROWSER=1` runs on. Revisit if the two ever drift.
+  same PR, and the fallback is what an app's own smoke target runs locally with
+  `SMOKE_BROWSER=1`. Revisit if the two ever drift.
 - **`terraform-deploy.yml` has no self-test** (2026-11-30). It needs Azure
   OIDC and real state, which this repo doesn't have. `terraform.yml` is
   self-tested against `tests/terraform`; the deploy path is proven by
