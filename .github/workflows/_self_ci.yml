@@ -1,5 +1,10 @@
-# Internal: this repo's own use of the reusable pre-commit.yml, go.yml and
-# node.yml workflows. Not part of the public API — other repos should call them directly.
+# Internal: this repo's own use of the reusable pre-commit.yml, go.yml,
+# node.yml, dotnet.yml and terraform.yml workflows. Not part of the public
+# API — other repos should call them directly.
+#
+# Every job here is a required check (github-repos), so a change, Renovate's
+# included, that breaks a reusable workflow can't merge. Renaming a job id
+# renames its check: change github-repos in step.
 name: CI
 
 on:
@@ -20,7 +25,6 @@ jobs:
   # PR comment, which would need pull-requests: write on this repo. The
   # diff-coverage path mapping only meets real lines on a PR that changes
   # tests/go/calc; touch it there when changing how coverage is converted.
-  # Not a required check: it only ever proves go.yml works.
   go:
     uses: ./.github/workflows/go.yml
     with:
@@ -31,8 +35,7 @@ jobs:
 
   # The same self-test for node.yml, against the sample package in
   # tests/node: every gate on but the PR comment. Touch tests/node/src on a PR
-  # that changes how coverage is read, so diff-coverage meets real lines. Not
-  # a required check either.
+  # that changes how coverage is read, so diff-coverage meets real lines.
   node:
     uses: ./.github/workflows/node.yml
     with:
@@ -44,7 +47,7 @@ jobs:
   # The same self-test for dotnet.yml, against the sample solution in
   # tests/dotnet, with every gate on but the PR comment. Touch
   # tests/dotnet/src/Calc when changing how coverage is merged or diffed, so
-  # the diff-coverage gate meets real lines. Not a required check.
+  # the diff-coverage gate meets real lines.
   dotnet:
     uses: ./.github/workflows/dotnet.yml
     with:
@@ -52,3 +55,18 @@ jobs:
       coverage: true
       coverage-min: "90"
       diff-coverage: "90"
+
+  # The same self-test for terraform.yml, against the sample module in
+  # tests/terraform: init, validate and a plan-only terraform test, with only
+  # the built-in provider, so it needs no credentials. filter-paths: false,
+  # because the module isn't under terraform/ and the filter would skip it.
+  # terraform-deploy.yml isn't self-tested: it needs Azure OIDC.
+  terraform:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/terraform.yml
+    with:
+      directories: '["tests/terraform"]'
+      test-directories: '["tests/terraform"]'
+      filter-paths: false

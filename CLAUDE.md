@@ -38,6 +38,7 @@ is `docs/delivery.md` in `jay-withers/factory`.
 tests/go/                     the sample module _self_ci.yml runs go.yml against
 tests/node/                   the sample package _self_ci.yml runs node.yml against
 tests/dotnet/                 the sample solution _self_ci.yml runs dotnet.yml against
+tests/terraform/              the sample module _self_ci.yml runs terraform.yml against
 scripts/
   smoke.sh                    the post-deploy smoke test every app's `make smoke` fetches at its pinned SHA
 ```
@@ -111,15 +112,24 @@ the way it is. Read it before changing the workflow, and keep it current.
   the job's. Terraform apply gets 90, because some Azure resources take 45
   minutes and a killed apply leaves the state locked
   (`manual-terraform-unlock` clears it).
+- **`scripts/smoke.sh` keeps its Playwright fallback** (2026-11-30).
+  Dropping it so the job env is the only pin was suggested. But one Renovate
+  rule (`renovate.json`, `SMOKE_PLAYWRIGHT_VERSION`) moves both pins in the
+  same PR, and the fallback is what an app's own smoke target runs locally with
+  `SMOKE_BROWSER=1`. Revisit if the two ever drift.
+- **`terraform-deploy.yml` has no self-test** (2026-11-30). It needs Azure
+  OIDC and real state, which this repo doesn't have. `terraform.yml` is
+  self-tested against `tests/terraform`; the deploy path is proven by
+  callers' plans on the new pin.
 - The rules in "Rules that are easy to break" above are decisions too: check
   names, permissions from the caller, `secrets: inherit`, never cancelling an
   apply. Don't re-open them in a review.
 
 ## Verifying a change
 
-There is no test suite, apart from `tests/go`, `tests/node` and
-`tests/dotnet`, the sample module, package and solution that `_self_ci.yml`
-runs `go.yml`, `node.yml` and `dotnet.yml` against on every PR. Before opening a PR:
+There is no test suite, apart from `tests/go`, `tests/node`, `tests/dotnet`
+and `tests/terraform`, the samples that `_self_ci.yml` runs `go.yml`,
+`node.yml`, `dotnet.yml` and `terraform.yml` against on every PR. Before opening a PR:
 
 - `make pre-commit` runs every hook, including actionlint, shellcheck on the
   inline scripts, and gitleaks. `make lint` runs actionlint alone.
@@ -139,7 +149,8 @@ make pre-commit   # run all pre-commit hooks against the full repo
 
 ## CI and commits
 
-- Required check: `pre-commit / Pre-commit` (`_self_ci.yml`). CodeQL
+- Required checks, all from `_self_ci.yml`: `pre-commit / Pre-commit`,
+  `go / Test`, `node / Test`, `dotnet / Test` and `terraform / Terraform`. CodeQL
   (`_self_codeql.yml`) also gates through code scanning.
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org/),
   enforced by commitlint. Scope by workflow where it helps:
