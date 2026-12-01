@@ -394,11 +394,13 @@ jobs:
                     ;;
                   ahead)
                     # held is version plus more commits. All of them must be
-                    # listed (the API lists at most 250) and Renovate's.
+                    # listed (the API lists at most 250) and Renovate's. It
+                    # counts the others rather than listing them, so a commit
+                    # with no author counts against, and any jq error too.
                     others="$(jq -r 'if .total_commits == (.commits | length)
-                      then .commits[] | (.commit.author.name // "") | select(startswith("renovate") | not)
+                      then [.commits[] | select((.commit.author.name // "") | startswith("renovate") | not)] | length
                       else "unlisted" end' "$range" 2>/dev/null)" || others="unreadable"
-                    if [ -z "$others" ] && [ "$MAJORS_RANGE" = "$version...$held" ] && [ "$MAJORS" != true ]; then
+                    if [ "$others" = 0 ] && [ "$MAJORS_RANGE" = "$version...$held" ] && [ "$MAJORS" != true ]; then
                       prs="$(jq -r '[.commits[].commit.message | split("\n")[0]
                         | capture("\\(#(?<n>[0-9]+)\\)$").n | "#" + .] | join(", ")' "$range" 2>/dev/null)" || prs=""
                       note="\`$held\` adds only Renovate's routine updates${prs:+ ($prs)}; it goes live with the next Renovate release, which now deploys on its own."
