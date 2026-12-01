@@ -184,6 +184,15 @@ jobs:
             exit 1
           fi
 
+          # No tag name holds whitespace or a control character, and a
+          # newline would let the version add lines to a step's outputs.
+          case "$INPUT_VERSION" in
+            *[[:space:][:cntrl:]]*)
+              echo "::error::inputs.version must not contain whitespace or control characters."
+              exit 1
+              ;;
+          esac
+
           # Only allow deploying explicit tags (refs/tags/*) or release-like tags (vX.Y.Z...).
           case "$INPUT_VERSION" in
             refs/tags/*) ;;
@@ -538,6 +547,15 @@ jobs:
             echo "::error::Deploying is not allowed from pull request events."
             exit 1
           fi
+
+          # No tag name holds whitespace or a control character, and a
+          # newline would let the version add lines to a step's outputs.
+          case "$INPUT_VERSION" in
+            *[[:space:][:cntrl:]]*)
+              echo "::error::inputs.version must not contain whitespace or control characters."
+              exit 1
+              ;;
+          esac
 
           # Only allow deploying explicit tags (refs/tags/*) or release-like tags (vX.Y.Z...).
           case "$INPUT_VERSION" in
