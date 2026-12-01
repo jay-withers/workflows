@@ -414,7 +414,7 @@ jobs:
             # a Renovate release on top moved the hold to itself, and the
             # person deployed their own. What's left would have deployed
             # itself, and with the issue closed, the next Renovate release
-            # that publishes takes it live. Anything else (a person's commit, a major, a diverged or
+            # that publishes without a major takes it live. Anything else (a person's commit, a major, a diverged or
             # unreadable compare) leaves the issue open.
             # The issue to close, the tag it held when checked (the close
             # makes sure it still does) and what the closing comment adds.
@@ -447,7 +447,7 @@ jobs:
                     if [ "$others" = 0 ] && [ "$MAJORS_RANGE" = "$version...$held" ] && [ "$MAJORS" != true ]; then
                       prs="$(jq -r '[.commits[].commit.message | split("\n")[0]
                         | capture("\\(#(?<n>[0-9]+)\\)$").n | "#" + .] | join(", ")' "$range" 2>/dev/null)" || prs=""
-                      note="\`$held\` adds only Renovate's routine updates${prs:+ ($prs)}. They go live with the next Renovate release that publishes, or now if you run $WORKFLOW with \`$held\`."
+                      note="\`$held\` adds only Renovate's routine updates${prs:+ ($prs)}. They go live with the next Renovate release that publishes without a major update, or now if you run $WORKFLOW with \`$held\`."
                       resolve "$note"
                       echo "Deploying \`$version\` resolves #$number: $note" >> "$GITHUB_STEP_SUMMARY"
                     else
