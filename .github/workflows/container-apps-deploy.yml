@@ -469,7 +469,12 @@ jobs:
               reason="${reason:+$reason }It carries major updates, which can break what tests don't cover."
             fi
             if [ -n "$number" ] && [ "$held" != "$version" ]; then
-              reason="${reason:+$reason }It includes \`$held\`, held before it, so everything since waits with it."
+              if [ -n "$held" ]; then
+                reason="${reason:+$reason }It includes \`$held\`, held before it, so everything since waits with it."
+              else
+                # The issue's version marker is missing or unreadable.
+                reason="${reason:+$reason }It includes an earlier held release, so everything since waits with it."
+              fi
             fi
           fi
           if [ -z "$reason" ]; then
