@@ -919,13 +919,16 @@ jobs:
           # time says nothing about lead time, so it is a `redeploy` with no
           # lead time rather than skewing either. Unless it resolves a hold
           # (RESOLVES): the held tag, a later one containing it, or an earlier
-          # one with only Renovate's updates after it. Each is a person's
-          # merge going live, `manual`, and the hold counts towards its lead
-          # time, from the deployed tag's own commit.
+          # one with only Renovate's updates after it. That is a person
+          # choosing when held work goes live, so it is `manual` whoever
+          # authored the tag's commit, and the hold counts towards its lead
+          # time, from that commit.
           sha="" trigger="manual" lead=""
           if sha="$(git rev-parse HEAD 2>/dev/null)"; then
             if [ "$EVENT" = "workflow_dispatch" ] && [ -z "$RESOLVES" ]; then
               trigger="redeploy"
+            elif [ "$EVENT" = "workflow_dispatch" ]; then
+              lead=$(( $(date +%s) - $(git log -1 --format=%ct) ))
             else
               case "$(git log -1 --format=%an)" in
                 renovate*) trigger="renovate" ;;
