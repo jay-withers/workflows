@@ -170,6 +170,7 @@ jobs:
       deploy: ${{ steps.gate.outputs.deploy }}
       resolves: ${{ steps.gate.outputs.resolves }}
       resolves-note: ${{ steps.gate.outputs.note }}
+      resolves-held: ${{ steps.gate.outputs.held }}
     steps:
       # The same check as the deploy job's, before this job opens any issue.
       - name: Validate trusted deploy context and version ref
@@ -390,9 +391,14 @@ jobs:
             # itself, and with the issue closed, the next Renovate release
             # does. Anything else (a person's commit, a major, a diverged or
             # unreadable compare) leaves the issue open.
+            # The issue to close, the tag it held when checked (the close
+            # makes sure it still does) and what the closing comment adds.
+            resolve() {
+              printf 'resolves=%s\nheld=%s\nnote=%s\n' "$number" "$held" "$1" >> "$GITHUB_OUTPUT"
+            }
             if [ -n "$number" ] && [ -n "$held" ]; then
               if [ "$held" = "$version" ]; then
-                echo "resolves=$number" >> "$GITHUB_OUTPUT"
+                resolve ""
               elif [ -n "$HELD_TAG" ]; then
                 # Only a release-like held tag (HELD_TAG, then the same as
                 # held) goes into the compare and the notes.
@@ -402,8 +408,7 @@ jobs:
                 case "$status" in
                   behind)
                     # version is held plus more commits.
-                    echo "resolves=$number" >> "$GITHUB_OUTPUT"
-                    echo "note=\`$version\` contains the held \`$held\`." >> "$GITHUB_OUTPUT"
+                    resolve "\`$version\` contains the held \`$held\`."
                     echo "\`$version\` contains the held \`$held\`, so deploying it resolves #$number." >> "$GITHUB_STEP_SUMMARY"
                     ;;
                   ahead)
@@ -418,8 +423,7 @@ jobs:
                       prs="$(jq -r '[.commits[].commit.message | split("\n")[0]
                         | capture("\\(#(?<n>[0-9]+)\\)$").n | "#" + .] | join(", ")' "$range" 2>/dev/null)" || prs=""
                       note="\`$held\` adds only Renovate's routine updates${prs:+ ($prs)}; it goes live with the next Renovate release, which now deploys on its own."
-                      echo "resolves=$number" >> "$GITHUB_OUTPUT"
-                      echo "note=$note" >> "$GITHUB_OUTPUT"
+                      resolve "$note"
                       echo "Deploying \`$version\` resolves #$number: $note" >> "$GITHUB_STEP_SUMMARY"
                     else
                       echo "\`$held\` adds more than Renovate's routine updates to \`$version\` (or couldn't be read), so #$number stays open." >> "$GITHUB_STEP_SUMMARY"
@@ -765,9 +769,22 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           NUMBER: ${{ needs.gate.outputs.resolves }}
           NOTE: ${{ needs.gate.outputs.resolves-note }}
+          HELD: ${{ needs.gate.outputs.resolves-held }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           VERSION: ${{ inputs.version }}
         run: |
+          # A newer release may have moved the hold while this deployed, and
+          # this deploy doesn't resolve that one. So close only if the issue
+          # still holds the tag the gate checked.
+          if ! current="$(gh issue view "$NUMBER" -R "$REPOSITORY" --json body \
+            --jq '(.body | capture("<!-- version:(?<v>[^ ]+) -->").v) // ""')"; then
+            echo "Couldn't re-read #$NUMBER, so it stays open." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$current" != "$HELD" ]; then
+            echo "#$NUMBER no longer holds \`$HELD\` (a newer release moved it), so it stays open." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           # NOTE says how the deployed tag relates to the held one when they
           # differ: it contains it, or what it leaves undeployed.
           gh issue close "$NUMBER" -R "$REPOSITORY" --comment "Deployed: $RUN_URL (\`$VERSION\`).${NOTE:+ $NOTE}" > /dev/null
