@@ -44,7 +44,10 @@ name: Container Apps deploy
 # running the caller by hand (cd-publish's workflow_dispatch) with that tag
 # deploys it and closes the issue. Renovate's updates are low-risk and
 # frequent, so they don't wait; a person's change goes live when they choose.
-# `deploy-on-merge: all` turns the hold off.
+# A Renovate release on top of a held one moves the hold to itself, so the
+# issue can end up naming a tag the person never chose; deploying their own,
+# earlier tag still closes it when everything after that tag is Renovate's
+# with no major update. `deploy-on-merge: all` turns the hold off.
 
 on:
   workflow_call:
@@ -152,7 +155,10 @@ jobs:
   # is held with it. A hold opens
   # (or moves to the newer tag) one `deploy-pending` issue per environment and
   # app. It fails the run if it can't, since a hold nobody hears about would
-  # never deploy. Needs `issues: write` and `contents: read`.
+  # never deploy. A run by hand that deploys the held tag, or one containing
+  # it, resolves the issue; so does one behind it when only Renovate's
+  # non-major updates lie between the two, since those would have deployed
+  # themselves. Needs `issues: write` and `contents: read`.
   gate:
     name: Gate (${{ inputs.environment }})
     runs-on: ${{ inputs.runs-on }}
@@ -163,6 +169,7 @@ jobs:
     outputs:
       deploy: ${{ steps.gate.outputs.deploy }}
       resolves: ${{ steps.gate.outputs.resolves }}
+      resolves-note: ${{ steps.gate.outputs.note }}
     steps:
       # The same check as the deploy job's, before this job opens any issue.
       - name: Validate trusted deploy context and version ref
@@ -191,6 +198,28 @@ jobs:
               ;;
           esac
 
+      # The open `deploy-pending` issue for this environment and app, if any,
+      # and the tag it holds. The issue body is editable, so the tag must look
+      # like one before it reaches an API path or an output.
+      - name: Find the held release
+        id: pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          MARKER: "<!-- deploy-pending:container-apps-deploy:${{ inputs.environment }}:${{ inputs.app }} -->"
+        run: |
+          # "<number> <held version>" of the open issue, if any.
+          existing="$(gh issue list -R "$REPOSITORY" --label deploy-pending --state open \
+            --json number,body --jq ".[] | select(.body | contains(\"$MARKER\"))
+              | \"\(.number) \((.body | capture(\"<!-- version:(?<v>[^ ]+) -->\").v) // \"\")\"" | head -1)"
+          [ -n "$existing" ] || exit 0
+          held="${existing#* }"
+          if ! printf '%s' "$held" | grep -Eqx 'v[0-9]+(\.[0-9]+){1,2}([.-][0-9A-Za-z._-]+)?'; then
+            held=""
+          fi
+          echo "number=${existing%% *}" >> "$GITHUB_OUTPUT"
+          echo "held=$held" >> "$GITHUB_OUTPUT"
+
       # Renovate auto-merges majors, and most Python majors don't even arrive
       # as one: pyproject sets only lower bounds (pydantic>=2.9), so a new
       # major lands inside a "Lock file maintenance" PR that Renovate never
@@ -199,26 +228,56 @@ jobs:
       # previous release holds the deploy, Renovate's or not. Tests and the
       # smoke test still run; this only means a person picks the moment.
       #
-      # Only a merge's gate looks: a run by hand deploys regardless. It reads
-      # the lock files through the API rather than checking the release out,
-      # so no code from the repo ever lands on this runner.
+      # A merge's gate compares this release with the previous one. A run by
+      # hand deploys regardless, but when it deploys a tag behind the held
+      # one, the gate asks whether what lies between them carries a major
+      # (if not, and it is all Renovate's, the deploy resolves the issue).
+      # The same lock-file check over that range answers it, rather than a
+      # note the hold leaves in the issue: each hold rewrites the issue for
+      # its own release only, so a note would forget an earlier Renovate
+      # release's major, and would say nothing about a tag older than the
+      # first hold. It reads the lock files through the API rather than
+      # checking the release out, so no code from the repo ever lands on
+      # this runner.
       - name: Find major updates
         id: majors
-        if: github.event_name == 'push' && github.run_attempt == 1
+        if: >-
+          (github.event_name == 'push' && github.run_attempt == 1)
+          || ((github.event_name == 'workflow_dispatch' || github.run_attempt != 1)
+              && steps.pending.outputs.held != '')
+        # On a run by hand this only decides whether the issue closes, so an
+        # error there leaves the issue open (no `range` output for the gate)
+        # rather than stopping a deploy someone asked for.
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' || github.run_attempt != 1 }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ATTEMPT: ${{ github.run_attempt }}
           INPUT_VERSION: ${{ inputs.version }}
+          HELD: ${{ steps.pending.outputs.held }}
         run: |
           version="${INPUT_VERSION#refs/tags/}"
-          # Any API error fails the step rather than skipping the check: a
-          # check that silently passed would deploy what it exists to hold.
-          # The release before this one, as release.yml tags them (vX.Y.Z).
-          tags="$(gh api "repos/$REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref | ltrimstr("refs/tags/")')"
-          prev="$(printf '%s\n%s\n' "$tags" "$version" | sort -uV | grep -B1 -Fx "$version" | grep -vFx "$version" || true)"
-          if [ -z "$prev" ]; then
-            echo "No previous release, so nothing to compare."
-            exit 0
+          if [ "$EVENT" = "workflow_dispatch" ] || [ "$ATTEMPT" -gt 1 ]; then
+            # From the tag being deployed to the held one. Only a held tag
+            # that sorts after it can be ahead of it; the gate checks that
+            # it really is.
+            if [ "$(printf '%s\n%s\n' "$version" "$HELD" | sort -uV | tail -1)" != "$HELD" ] || [ "$HELD" = "$version" ]; then
+              echo "\`$HELD\` is not after \`$version\`, so nothing to compare."
+              exit 0
+            fi
+            base="$version" head="$HELD"
+          else
+            # Any API error fails the step rather than skipping the check: a
+            # check that silently passed would deploy what it exists to hold.
+            # The release before this one, as release.yml tags them (vX.Y.Z).
+            tags="$(gh api "repos/$REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref | ltrimstr("refs/tags/")')"
+            prev="$(printf '%s\n%s\n' "$tags" "$version" | sort -uV | grep -B1 -Fx "$version" | grep -vFx "$version" || true)"
+            if [ -z "$prev" ]; then
+              echo "No previous release, so nothing to compare."
+              exit 0
+            fi
+            base="$prev" head="$version"
           fi
 
           lock_files() {
@@ -227,7 +286,7 @@ jobs:
           }
           locks="$RUNNER_TEMP/locks"
           # A lock file new in this release has nothing to compare against.
-          for ref in "$prev" "$version"; do
+          for ref in "$base" "$head"; do
             files="$(lock_files "$ref")"
             for path in $files; do
               mkdir -p "$locks/$ref/$(dirname "$path")"
@@ -266,10 +325,13 @@ jobs:
               for name in sorted(before.keys() & after.keys()):
                   if key(after[name]) > key(before[name]):
                       print(f"- `{name}` {before[name]} → {after[name]} (`{path}`)")
-          ' "$locks/$prev" "$locks/$version" > "$RUNNER_TEMP/majors.md"
+          ' "$locks/$base" "$locks/$head" > "$RUNNER_TEMP/majors.md"
+          # Which range was checked, so the gate never takes "no majors" from
+          # a run that compared something else or nothing.
+          echo "range=$base...$head" >> "$GITHUB_OUTPUT"
           if [ -s "$RUNNER_TEMP/majors.md" ]; then
             echo "found=true" >> "$GITHUB_OUTPUT"
-            echo "Major updates since \`$prev\`:"
+            echo "Major updates from \`$base\` to \`$head\`:"
             cat "$RUNNER_TEMP/majors.md"
           fi
 
@@ -285,6 +347,9 @@ jobs:
           DEPLOY_ON_MERGE: ${{ inputs.deploy-on-merge }}
           INPUT_VERSION: ${{ inputs.version }}
           MAJORS: ${{ steps.majors.outputs.found }}
+          MAJORS_RANGE: ${{ steps.majors.outputs.range }}
+          NUMBER: ${{ steps.pending.outputs.number }}
+          HELD: ${{ steps.pending.outputs.held }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           TITLE: "Deploy to ${{ inputs.environment }} pending${{ inputs.app && format(' ({0})', inputs.app) || '' }}"
           MARKER: "<!-- deploy-pending:container-apps-deploy:${{ inputs.environment }}:${{ inputs.app }} -->"
@@ -295,12 +360,8 @@ jobs:
           esac
           version="${INPUT_VERSION#refs/tags/}"
           label=deploy-pending
-          # "<number> <held version>" of the open issue, if any.
-          existing="$(gh issue list -R "$REPOSITORY" --label "$label" --state open \
-            --json number,body --jq ".[] | select(.body | contains(\"$MARKER\"))
-              | \"\(.number) \((.body | capture(\"<!-- version:(?<v>[^ ]+) -->\").v) // \"\")\"" | head -1)"
-          number="${existing%% *}"
-          held="${existing#* }"
+          number="$NUMBER"
+          held="$HELD"
 
           if [ "$EVENT" = "workflow_dispatch" ] || [ "$ATTEMPT" -gt 1 ]; then
             echo "deploy=true" >> "$GITHUB_OUTPUT"
@@ -309,17 +370,46 @@ jobs:
             # hold when it publishes, so a release that skipped publishing
             # (nothing in the image changed) leaves the issue naming an older
             # tag than the newest one, which is the one people deploy.
+            #
+            # So does an earlier tag when everything after it up to the held
+            # one is Renovate's, with no major: a person's release held, then
+            # a Renovate release on top moved the hold to itself, and the
+            # person deployed their own. What's left would have deployed
+            # itself, and with the issue closed, the next Renovate release
+            # does. Anything else (a person's commit, a major, a diverged or
+            # unreadable compare) leaves the issue open.
             if [ -n "$number" ] && [ -n "$held" ]; then
               if [ "$held" = "$version" ]; then
                 echo "resolves=$number" >> "$GITHUB_OUTPUT"
               else
-                # "ahead": version is held plus more commits. Anything else
-                # (behind, diverged, an unreadable compare) leaves it open.
-                status="$(gh api "repos/$REPOSITORY/compare/$held...$version" --jq .status 2>/dev/null)" || status=""
-                if [ "$status" = ahead ]; then
-                  echo "resolves=$number" >> "$GITHUB_OUTPUT"
-                  echo "\`$version\` contains the held \`$held\`, so deploying it resolves #$number." >> "$GITHUB_STEP_SUMMARY"
-                fi
+                range="$RUNNER_TEMP/range.json"
+                gh api "repos/$REPOSITORY/compare/$version...$held" > "$range" 2>/dev/null || echo '{}' > "$range"
+                status="$(jq -r '.status // ""' "$range" 2>/dev/null)" || status=""
+                case "$status" in
+                  behind)
+                    # version is held plus more commits.
+                    echo "resolves=$number" >> "$GITHUB_OUTPUT"
+                    echo "note=\`$version\` contains the held \`$held\`." >> "$GITHUB_OUTPUT"
+                    echo "\`$version\` contains the held \`$held\`, so deploying it resolves #$number." >> "$GITHUB_STEP_SUMMARY"
+                    ;;
+                  ahead)
+                    # held is version plus more commits. All of them must be
+                    # listed (the API lists at most 250) and Renovate's.
+                    others="$(jq -r 'if .total_commits == (.commits | length)
+                      then .commits[] | (.commit.author.name // "") | select(startswith("renovate") | not)
+                      else "unlisted" end' "$range" 2>/dev/null)" || others="unreadable"
+                    if [ -z "$others" ] && [ "$MAJORS_RANGE" = "$version...$held" ] && [ "$MAJORS" != true ]; then
+                      prs="$(jq -r '[.commits[].commit.message | split("\n")[0]
+                        | capture("\\(#(?<n>[0-9]+)\\)$").n | "#" + .] | join(", ")' "$range" 2>/dev/null)" || prs=""
+                      note="\`$held\` adds only Renovate's routine updates${prs:+ ($prs)}; it goes live with the next Renovate release, which now deploys on its own."
+                      echo "resolves=$number" >> "$GITHUB_OUTPUT"
+                      echo "note=$note" >> "$GITHUB_OUTPUT"
+                      echo "Deploying \`$version\` resolves #$number: $note" >> "$GITHUB_STEP_SUMMARY"
+                    else
+                      echo "\`$held\` adds more than Renovate's routine updates to \`$version\` (or couldn't be read), so #$number stays open." >> "$GITHUB_STEP_SUMMARY"
+                    fi
+                    ;;
+                esac
               fi
             fi
             exit 0
@@ -658,10 +748,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           NUMBER: ${{ needs.gate.outputs.resolves }}
+          NOTE: ${{ needs.gate.outputs.resolves-note }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           VERSION: ${{ inputs.version }}
         run: |
-          gh issue close "$NUMBER" -R "$REPOSITORY" --comment "Deployed: $RUN_URL (\`$VERSION\`)" > /dev/null
+          # NOTE says how the deployed tag relates to the held one when they
+          # differ: it contains it, or what it leaves undeployed.
+          gh issue close "$NUMBER" -R "$REPOSITORY" --comment "Deployed: $RUN_URL (\`$VERSION\`).${NOTE:+ $NOTE}" > /dev/null
 
       # A failed deploy opens an issue, because GitHub emails a failed run only
       # to whoever triggered it, and most of these are triggered by
