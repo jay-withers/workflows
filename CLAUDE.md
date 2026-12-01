@@ -121,6 +121,13 @@ the way it is. Read it before changing the workflow, and keep it current.
   OIDC and real state, which this repo doesn't have. `terraform.yml` is
   self-tested against `tests/terraform`; the deploy path is proven by
   callers' plans on the new pin.
+- **"Renovate's" means `commit.author.name` starts with `renovate`**
+  (2026-12-01), in `container-apps-deploy.yml` on both the merge path (the
+  released commit) and the close path (every commit from the deployed tag to
+  the held one). A person's commit pushed onto a Renovate PR and
+  squash-merged still counts as Renovate's. Accepted because Renovate PRs
+  here are automerged and not hand-edited. If that changes, checking the
+  committer or the PR's own commits would close the gap.
 - The rules in "Rules that are easy to break" above are decisions too: check
   names, permissions from the caller, `secrets: inherit`, never cancelling an
   apply. Don't re-open them in a review.
