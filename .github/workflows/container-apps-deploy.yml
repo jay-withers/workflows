@@ -901,9 +901,11 @@ jobs:
           # A run started by hand (cd-publish's workflow_dispatch) redeploys an
           # existing tag: its commit's author didn't trigger it and its commit
           # time says nothing about lead time, so it is a `redeploy` with no
-          # lead time rather than skewing either. Unless it deploys a held
-          # release (RESOLVES): that is a person's merge going live, `manual`,
-          # and the hold counts towards its lead time.
+          # lead time rather than skewing either. Unless it resolves a hold
+          # (RESOLVES): the held tag, a later one containing it, or an earlier
+          # one with only Renovate's updates after it. Each is a person's
+          # merge going live, `manual`, and the hold counts towards its lead
+          # time, from the deployed tag's own commit.
           sha="" trigger="manual" lead=""
           if sha="$(git rev-parse HEAD 2>/dev/null)"; then
             if [ "$EVENT" = "workflow_dispatch" ] && [ -z "$RESOLVES" ]; then
