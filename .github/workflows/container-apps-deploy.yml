@@ -269,11 +269,12 @@ jobs:
         run: |
           version="${INPUT_VERSION#refs/tags/}"
           if [ "$EVENT" = "workflow_dispatch" ] || [ "$ATTEMPT" -gt 1 ]; then
-            # From the tag being deployed to the held one. Only a held tag
-            # that sorts after it can be ahead of it; the gate checks that
-            # it really is.
-            if [ "$(printf '%s\n%s\n' "$version" "$HELD" | sort -uV | tail -1)" != "$HELD" ] || [ "$HELD" = "$version" ]; then
-              echo "\`$HELD\` is not after \`$version\`, so nothing to compare."
+            # From the tag being deployed to the held one. Whether the held
+            # one is really ahead is the compare's call, in the gate: version
+            # order can't say (sort -V puts v1.2.3-rc.1 after v1.2.3), and the
+            # gate uses this result only for exactly this range.
+            if [ "$HELD" = "$version" ]; then
+              echo "Deploying the held \`$HELD\`, so nothing to compare."
               exit 0
             fi
             base="$version" head="$HELD"
