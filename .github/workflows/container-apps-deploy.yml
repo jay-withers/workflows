@@ -403,8 +403,8 @@ jobs:
 
           if [ "$EVENT" = "workflow_dispatch" ] || [ "$ATTEMPT" -gt 1 ]; then
             echo "deploy=true" >> "$GITHUB_OUTPUT"
-            # Deploying the held tag, or a later one that contains it,
-            # resolves the issue once it succeeds. A release only moves the
+            # Deploying the held tag, or a later one that contains it (or
+            # another tag on the same commit), resolves the issue once it succeeds. A release only moves the
             # hold when it publishes, so a release that skipped publishing
             # (nothing in the image changed) leaves the issue naming an older
             # tag than the newest one, which is the one people deploy.
@@ -433,8 +433,9 @@ jobs:
                 gh api "repos/$REPOSITORY/compare/$version...$held" > "$range" 2>/dev/null || echo '{}' > "$range"
                 status="$(jq -r '.status // ""' "$range" 2>/dev/null)" || status=""
                 case "$status" in
-                  behind)
-                    # version is held plus more commits.
+                  behind|identical)
+                    # version is held plus more commits, or the same commit
+                    # under another tag: either way the held code goes live.
                     resolve "\`$version\` contains the held \`$held\`."
                     echo "\`$version\` contains the held \`$held\`, so deploying it resolves #$number." >> "$GITHUB_STEP_SUMMARY"
                     ;;
@@ -455,6 +456,12 @@ jobs:
                     else
                       echo "\`$held\` adds more than Renovate's routine updates to \`$version\` (or couldn't be read), so #$number stays open." >> "$GITHUB_STEP_SUMMARY"
                     fi
+                    ;;
+                  diverged)
+                    echo "\`$version\` and the held \`$held\` have diverged, so #$number stays open." >> "$GITHUB_STEP_SUMMARY"
+                    ;;
+                  *)
+                    echo "Couldn't compare \`$version\` with the held \`$held\`, so #$number stays open." >> "$GITHUB_STEP_SUMMARY"
                     ;;
                 esac
               fi
