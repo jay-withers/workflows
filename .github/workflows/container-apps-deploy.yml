@@ -414,8 +414,10 @@ jobs:
             # a Renovate release on top moved the hold to itself, and the
             # person deployed their own. What's left would have deployed
             # itself, and with the issue closed, the next Renovate release
-            # that publishes without a major takes it live. Anything else (a person's commit, a major, a diverged or
-            # unreadable compare) leaves the issue open.
+            # that publishes without a major takes it live. Anything else (a
+            # person's commit, a major, a diverged or unreadable compare)
+            # leaves the issue open.
+            #
             # The issue to close, the tag it held when checked (the close
             # makes sure it still does) and what the closing comment adds.
             resolve() {
