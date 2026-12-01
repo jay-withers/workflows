@@ -217,7 +217,8 @@ jobs:
       #
       # On a merge, a failed lookup fails the gate: a Renovate release must
       # not deploy past a hold it couldn't see. On a run by hand it warns and
-      # the deploy goes on, resolving nothing.
+      # the deploy goes on, resolving nothing. A re-run counts as by hand, so
+      # the error says not to re-run.
       - name: Find the held release
         id: pending
         env:
@@ -225,6 +226,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           ATTEMPT: ${{ github.run_attempt }}
+          WORKFLOW: ${{ inputs.run-workflow }}
           MARKER: "<!-- deploy-pending:container-apps-deploy:${{ inputs.environment }}:${{ inputs.app }} -->"
         run: |
           # "<number> <held version>" of each open issue with the marker.
@@ -235,7 +237,7 @@ jobs:
               echo "::warning::Couldn't read the open deploy-pending issues, so this deploy closes none."
               exit 0
             fi
-            echo "::error::Couldn't read the open deploy-pending issues, so can't tell whether a release is held."
+            echo "::error::Couldn't read the open deploy-pending issues, so can't tell whether a release is held. Don't re-run this job: a re-run deploys without checking for a hold. Run $WORKFLOW by hand with the held tag (the open deploy-pending issue names it), or wait for the next merge."
             exit 1
           fi
           existing="$(printf '%s\n' "$issues" | head -1)"
