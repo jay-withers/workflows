@@ -205,17 +205,31 @@ jobs:
       # version, which may be any refs/tags/ name) and `held-tag` is that tag
       # only if it looks like a release tag (vX.Y.Z), the one form that may
       # go into an API path or the closing comment.
+      #
+      # On a merge, a failed lookup fails the gate: a Renovate release must
+      # not deploy past a hold it couldn't see. On a run by hand it warns and
+      # the deploy goes on, resolving nothing.
       - name: Find the held release
         id: pending
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ATTEMPT: ${{ github.run_attempt }}
           MARKER: "<!-- deploy-pending:container-apps-deploy:${{ inputs.environment }}:${{ inputs.app }} -->"
         run: |
-          # "<number> <held version>" of the open issue, if any.
-          existing="$(gh issue list -R "$REPOSITORY" --label deploy-pending --state open \
+          # "<number> <held version>" of each open issue with the marker.
+          if ! issues="$(gh issue list -R "$REPOSITORY" --label deploy-pending --state open \
             --json number,body --jq ".[] | select(.body | contains(\"$MARKER\"))
-              | \"\(.number) \((.body | capture(\"<!-- version:(?<v>[^ ]+) -->\").v) // \"\")\"" | head -1)"
+              | \"\(.number) \((.body | capture(\"<!-- version:(?<v>[^ ]+) -->\").v) // \"\")\"")"; then
+            if [ "$EVENT" = "workflow_dispatch" ] || [ "$ATTEMPT" -gt 1 ]; then
+              echo "::warning::Couldn't read the open deploy-pending issues, so this deploy closes none."
+              exit 0
+            fi
+            echo "::error::Couldn't read the open deploy-pending issues, so can't tell whether a release is held."
+            exit 1
+          fi
+          existing="$(printf '%s\n' "$issues" | head -1)"
           [ -n "$existing" ] || exit 0
           held="${existing#* }"
           if ! printf '%s' "$held" | grep -Eqx '[[:graph:]]+'; then
