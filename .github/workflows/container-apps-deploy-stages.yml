@@ -116,7 +116,7 @@ jobs:
   # Records what is live, then runs `make deploy`. No later step, so the job's
   # result is the deploy's (or an earlier check's, with nothing changed).
   deploy:
-    name: Deploy (${{ inputs.environment }})
+    name: Deploy
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 85 # above the sum of its steps' limits (79)
     environment: ${{ inputs.environment }}
@@ -373,7 +373,7 @@ jobs:
   # SMOKE_PHASE=release. Only when the Makefile has the target and the deploy
   # went through.
   test:
-    name: Test (${{ inputs.environment }})
+    name: Test
     needs: deploy
     if: needs.deploy.outputs.smoke == 'true'
     runs-on: ${{ inputs.runs-on }}
@@ -452,7 +452,7 @@ jobs:
   # already red from the failed stage, so the deploy-failed issue opens
   # either way; this decides what it says.
   rollback:
-    name: Rollback (${{ inputs.environment }})
+    name: Rollback
     needs: [deploy, test]
     if: >-
       !cancelled()
@@ -519,7 +519,7 @@ jobs:
   # whatever the stages did, unless one was cancelled (a person's cancel, or a
   # job limit), as the old single job's reporting steps skipped on cancelled.
   report:
-    name: Report (${{ inputs.environment }})
+    name: Report
     needs: [deploy, test, rollback]
     if: >-
       !cancelled()
