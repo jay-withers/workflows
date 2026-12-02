@@ -298,7 +298,7 @@ jobs:
 
 `run-name` names each cd-publish run after the version it deploys (`v0.36.0`) instead of the default title. It belongs in the caller: GitHub ignores `run-name` in a called workflow, so this one can't set it. It only renames runs of cd-publish itself, the ones started by hand (*Run workflow*). A merge's deploy runs inside cd-tag's run, which keeps cd-tag's name.
 
-The deploy runs as separate jobs (v1.42.0+), so the run's graph shows where it stopped, shown as `deploy / Deploy (dev) / <stage>`. The stage names carry no environment (v1.42.1+): GitHub leaves a skipped job's name unevaluated, so `Rollback (${{ inputs.environment }})` showed literally on every good run:
+The deploy runs as separate jobs (v1.42.0+), so the run's graph shows where it stopped, shown as `deploy / Deploy / <stage>`. The deploy and stage job names carry no environment (v1.42.1+): GitHub leaves a skipped job's name unevaluated, so `Rollback (${{ inputs.environment }})` showed literally on every good run, and the outer `Deploy (…)` on every held release. `Gate (dev)` still names it, since the gate always runs:
 
 - **Deploy** checks provenance, records the live tag and runs `make deploy`.
 - **Test** runs `make smoke` against the new version. Skipped when the Makefile has no smoke target, or the deploy failed. Any failure here rolls back, its setup's included (the release is live but unproven), and the summary and issue say whether the smoke test itself failed or the stage failed before it ran.
