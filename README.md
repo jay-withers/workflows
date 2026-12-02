@@ -298,12 +298,12 @@ jobs:
 
 `run-name` names each cd-publish run after the version it deploys (`v0.36.0`) instead of the default title. It belongs in the caller: GitHub ignores `run-name` in a called workflow, so this one can't set it. It only renames runs of cd-publish itself, the ones started by hand (*Run workflow*). A merge's deploy runs inside cd-tag's run, which keeps cd-tag's name.
 
-The deploy runs as separate jobs (v1.42.0+), so the run's graph shows where it stopped, each named for the environment and shown as `deploy / Deploy (dev) / <stage>`:
+The deploy runs as separate jobs (v1.42.0+), so the run's graph shows where it stopped, shown as `deploy / Deploy / <stage>`. The deploy and stage job names carry no environment (v1.42.1+): GitHub leaves a skipped job's name unevaluated, so `Rollback (${{ inputs.environment }})` showed literally on every good run, and the outer `Deploy (…)` on every held release. `Gate (dev)` still names it, since the gate always runs:
 
-- **Deploy (dev)** checks provenance, records the live tag and runs `make deploy`.
-- **Test (dev)** runs `make smoke` against the new version. Skipped when the Makefile has no smoke target, or the deploy failed. Any failure here rolls back, its setup's included (the release is live but unproven), and the summary and issue say whether the smoke test itself failed or the stage failed before it ran.
-- **Rollback (dev)** redeploys and smoke-tests the recorded tag. Runs only when `make deploy` ran and failed or the smoke test failed, `rollback` is on and there is a different tag to return to; skipped otherwise.
-- **Report (dev)** closes the `deploy-pending` issue, opens or closes the `deploy-failed` one and records the deploy event, from the other stages' results. Its reporting steps run even if one before them fails.
+- **Deploy** checks provenance, records the live tag and runs `make deploy`.
+- **Test** runs `make smoke` against the new version. Skipped when the Makefile has no smoke target, or the deploy failed. Any failure here rolls back, its setup's included (the release is live but unproven), and the summary and issue say whether the smoke test itself failed or the stage failed before it ran.
+- **Rollback** redeploys and smoke-tests the recorded tag. Runs only when `make deploy` ran and failed or the smoke test failed, `rollback` is on and there is a different tag to return to; skipped otherwise.
+- **Report** closes the `deploy-pending` issue, opens or closes the `deploy-failed` one and records the deploy event, from the other stages' results. Its reporting steps run even if one before them fails.
 
 To redeploy after a failure, run cd-publish by hand with the tag. *Re-run failed jobs* re-runs only the stages that failed and those after them, never Deploy, so it can't land the release: after a failed smoke test and a good rollback it would smoke-test the release against the rolled-back version and roll back again.
 

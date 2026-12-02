@@ -545,7 +545,7 @@ jobs:
   # which must include `id-token: write` and `contents: read` (and
   # `issues: write` for the issues).
   deploy:
-    name: Deploy (${{ inputs.environment }})
+    name: Deploy
     needs: gate
     if: needs.gate.outputs.deploy == 'true'
     concurrency:
