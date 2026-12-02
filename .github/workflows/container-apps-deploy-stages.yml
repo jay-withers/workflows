@@ -114,7 +114,8 @@ jobs:
       # The tag live before this deploy, the one to roll back to.
       previous: ${{ steps.live.outputs.tag }}
       # The Deploy step's outcome: `failure` means `make deploy` ran and may
-      # have changed something, so Rollback runs; empty means it never ran.
+      # have changed something, so Rollback runs; `skipped` or empty means an
+      # earlier step failed and nothing changed.
       deployed: ${{ steps.deploy.outcome }}
     env: &job-env
       ARM_USE_OIDC: "true"
