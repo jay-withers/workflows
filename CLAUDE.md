@@ -25,7 +25,8 @@ is `docs/delivery.md` in `jay-withers/factory`.
   terraform.yml               credential-free init + validate (+ terraform test)
   terraform-deploy.yml        OIDC plan, optional apply, drift check, pending/failed issues
   terraform-unlock.yml        manual force-unlock of a stuck state lock
-  container-apps-deploy.yml   gate, provenance check, make deploy, make smoke, rollback, Deployments_CL row
+  container-apps-deploy.yml   gate, then the stages below under one per-repo/env deploy lock
+  container-apps-deploy-stages.yml  internal: Deploy (provenance, make deploy), Test (make smoke), Rollback, Report (issues, Deployments_CL row) jobs
   docker.yml                  build, optional push, Trivy, provenance + SBOM attestations, image Python, Node and .NET vs mise.toml
   pre-commit.yml              pre-commit run --all-files (optional Terraform toolchain)
   python.yml                  uv + pytest, optional ruff lint, coverage floor, diff-coverage gate, type check, Postgres

@@ -23,7 +23,8 @@ slowest real run. 30 for a test suite, CodeQL or `terraform test`; 20 for
 pre-commit and validate; 10 or less for gates, reports, releases and unlocks.
 The steps that report a failure get a **step** limit inside a looser job
 one, because a job that hits its own limit ends *cancelled* and skips its
-reporting steps: the Deploy step 60 (job 75), an image build 60 (job 75),
+reporting steps: Container Apps deploy's Deploy step 30 (job 45), Smoke test
+40 (job 50) and Roll back 60 (job 70), an image build 60 (job 75),
 Terraform plan 30 and apply 90 (job 150). A hang there still opens its
 `deploy-failed`, `build-failed` or Terraform failure issue.
 
@@ -270,10 +271,12 @@ Notes:
 
 Rolls a published image tag onto a repo's Azure Container Apps workloads by running the caller's own `make deploy IMAGE_TAG=<version> ENV=<environment>`. The make target stays the single definition of a deploy (which apps and jobs take the image, which env vars ride along, the guard against moving tags), so CI and a local `make deploy` can't drift. This workflow only supplies what the target needs unattended: a checkout of the release tag, Terraform (for `terraform output` against real state) and an `az` login.
 
-Authentication is the same as [Terraform deploy](#terraform-deploy): the job runs in the GitHub environment named by `environment`, reads `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` from its variables, and its OIDC subject is `<repo prefix>:environment:<environment>`. The identity needs whatever `make deploy` touches, typically Contributor on the app's resource group plus read access to the Terraform state.
+Authentication is the same as [Terraform deploy](#terraform-deploy): each job that touches Azure runs in the GitHub environment named by `environment`, reads `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` from its variables, and its OIDC subject is `<repo prefix>:environment:<environment>`. The identity needs whatever `make deploy` touches, typically Contributor on the app's resource group plus read access to the Terraform state.
 
 ```yaml
 # Deploy after publishing (the caller's cd-publish)
+run-name: ${{ inputs.version }}
+
 jobs:
   publish:
     # ... docker.yml with push: true and tags: ${{ inputs.version }}
@@ -289,16 +292,27 @@ jobs:
       version: ${{ inputs.version }}
 ```
 
+`run-name` names each cd-publish run after the version it deploys (`v0.36.0`) instead of the default title. It belongs in the caller: GitHub ignores `run-name` in a called workflow, so this one can't set it.
+
+The deploy runs as separate jobs (v1.42.0+), so the run's graph shows where it stopped, each named for the environment and shown as `deploy / Deploy (dev) / <stage>`:
+
+- **Deploy (dev)** checks provenance, records the live tag and runs `make deploy`.
+- **Test (dev)** runs `make smoke` against the new version. Skipped when the Makefile has no smoke target, or the deploy failed.
+- **Rollback (dev)** redeploys and smoke-tests the recorded tag. Runs only when `make deploy` ran and failed or the smoke test failed, `rollback` is on and there is a different tag to return to; skipped otherwise.
+- **Report (dev)** closes the `deploy-pending` issue, opens or closes the `deploy-failed` one and records the deploy event, from the other stages' results.
+
+They live in [`container-apps-deploy-stages.yml`](.github/workflows/container-apps-deploy-stages.yml), which the `deploy` job calls. It is internal: call `container-apps-deploy.yml`, never it.
+
 ### Container Apps deploy inputs
 
 | Input | Default | Description |
 | --- | --- | --- |
 | `version` | (required) | Image tag to deploy, and the git ref checked out |
-| `environment` | `dev` | GitHub environment the job runs in, and the `ENV=` passed to make |
+| `environment` | `dev` | GitHub environment the deploy jobs run in, and the `ENV=` passed to make |
 | `target` | `deploy` | Make target to run |
 | `smoke-target` | `smoke` | Make target proving the deployed version works. Skipped when the Makefile has no such target; empty disables it |
 | `live-target` | `deployed-tag` | Make target printing the live image tag (last line of stdout), recorded before the deploy as the rollback version |
-| `browser-check` | `false` | (v1.30.0+) Installs uv and Chromium before the deploy, then passes `SMOKE_BROWSER=1` to the smoke target, so `scripts/smoke.sh` also loads each app's home page in Chromium: a 200 with no console error (a failed favicon load aside), or the release rolls back. Unauthenticated; skipped on a rollback. Warns if the smoke target ran no browser check (an old copy of smoke.sh) |
+| `browser-check` | `false` | (v1.30.0+) Installs uv and Chromium in the Test stage, then passes `SMOKE_BROWSER=1` to the smoke target, so `scripts/smoke.sh` also loads each app's home page in Chromium: a 200 with no console error (a failed favicon load aside), or the release rolls back. Unauthenticated; skipped on a rollback. Warns if the smoke target ran no browser check (an old copy of smoke.sh) |
 | `rollback` | `true` | On a failed deploy or smoke test, redeploy the recorded version. The run still fails |
 | `client-id` | `""` | Overrides the environment's `AZURE_CLIENT_ID` |
 | `tenant-id` | `""` | Overrides the environment's `AZURE_TENANT_ID` |
@@ -312,14 +326,14 @@ jobs:
 Notes:
 
 - **Provenance is checked before anything changes**, when `verify-images` is set: `gh attestation verify oci://<image>:<version> --bundle-from-oci --repo <this repo> --signer-workflow <owner>/workflows/.github/workflows/docker.yml`. A tag can be moved by anyone with package write; the attestation is signed over the digest by the workflow that built it. The bundle is read from the registry, so the caller grants nothing extra. A failure fails the run before `make deploy`, so it opens a `deploy-failed` issue and records `failed`. A rollback isn't checked, since its image may predate attestations. Needs the images published by `docker.yml` with `attest` on.
-- The deploy job starts with [harden-runner](https://github.com/step-security/harden-runner) in **audit** mode (as does Terraform deploy's): it logs every outbound connection without blocking any, as the inventory for an allow-list later.
+- Every deploy job starts with [harden-runner](https://github.com/step-security/harden-runner) in **audit** mode (as does Terraform deploy's): it logs every outbound connection without blocking any, as the inventory for an allow-list later.
 
 - The calling job must grant `id-token: write` and `contents: read`. When `cd-publish` is itself called from `cd-tag`, `cd-tag`'s calling job must grant `id-token: write` too: a called workflow never holds more than its caller.
 - The target receives `IMAGE_TAG` and `ENV` on the command line. Terraform comes from `mise.toml` when the deployed tag has one (v1.26.1+), else from `.terraform-version` in the repo root or `terraform/`.
-- One deploy runs at a time per repo and environment; a newer pending deploy replaces an older one, and an in-progress deploy is never cancelled. The concurrency group is separate from Terraform deploy's, so a merge that changes both runs them side by side. That's safe while the image and its env vars are under `ignore_changes` in Terraform, as `make deploy` assumes.
+- One deploy runs at a time per repo and environment; a newer pending deploy replaces an older one, and an in-progress deploy is never cancelled. The lock covers every stage (v1.42.0+): the `deploy` job calls `container-apps-deploy-stages.yml` under it, so no other release deploys between this one's deploy, smoke test and rollback. The gate stays outside it, so a release waiting for the lock has already been held or let through. The concurrency group is separate from Terraform deploy's, so a merge that changes both runs them side by side. That's safe while the image and its env vars are under `ignore_changes` in Terraform, as `make deploy` assumes.
 - Refused on a `pull_request` event.
 - **Only Renovate's merges deploy themselves.** A `gate` job runs first and holds a release when a person authored its commit, when a tracked `uv.lock` moves a package up a major version (a minor, below 1.0) since the previous release, or when an earlier release is already held (a release carries every commit before it). A hold publishes nothing new: the image is already built. It opens one `deploy-pending` issue per environment and app, @-mentioning the repo owner and naming the tag and any major updates. A later hold moves the issue to the newer tag. Running the caller by hand (`cd-publish`'s *Run workflow*) with that tag, or any later tag that contains it (v1.28.5+), deploys it, and the issue closes once that deploy succeeds. Re-running a held run deploys too. Deploying an earlier tag closes it as well when every commit from that tag to the held one is Renovate's and the lock files show no major update across them (v1.41.2+): a person's release held, then a Renovate release on top moved the hold to itself, and the person deployed their own tag. The closing comment names what was left undeployed and its PRs: with the issue closed, it goes live with the next Renovate release that publishes without a major update, or at once by running the caller with the held tag. A person's commit, a major, or a compare that diverges or can't be read leaves the issue open. Majors are found in the lock files because pyproject sets only lower bounds, so most arrive inside Renovate's lock-file maintenance, which Renovate never calls major. It reads the lock files through the API, never checking the release out. The gate fails the run if it can't read them, can't read the open `deploy-pending` issues (v1.41.2+) or can't open the issue, rather than deploy unchecked or hold silently. A deploy by hand warns instead and closes nothing. Don't re-run a merge's gate that failed reading the issues: a re-run counts as a deploy by hand and skips the hold. Run the caller by hand with the held tag, or wait for the next merge. Before closing, the deploy re-reads the issue and leaves it open if a newer release moved the hold while it ran (v1.41.2+). `deploy-on-merge: all` turns the hold off. The deploy event records a deploy that resolves the hold (whichever of these tags it deploys) as `manual`, with the hold in its lead time.
-- **Smoke test and rollback.** A green `make deploy` only means Azure accepted the image: apps that scale to zero can go live on a revision whose container never started. When the Makefile has a `smoke` target, the workflow runs `make deployed-tag ENV=…` first and keeps its last line as the version to fall back to, then `make deploy`, then `make smoke IMAGE_TAG=<version> ENV=…`. If either fails, it deploys and smoke-tests the recorded version, then fails the run anyway; the step summary and the `deploy-failed` issue say whether the rollback held. Both targets live in the caller, like `make deploy`:
+- **Smoke test and rollback.** A green `make deploy` only means Azure accepted the image: apps that scale to zero can go live on a revision whose container never started. When the Makefile has a `smoke` target, the workflow runs `make deployed-tag ENV=…` first and keeps its last line as the version to fall back to, then `make deploy`, then `make smoke IMAGE_TAG=<version> ENV=…`. If either fails, the Rollback stage deploys and smoke-tests the recorded version, and the run fails anyway; the step summary and the `deploy-failed` issue say whether the rollback held. Since v1.42.0 the browser check's Chromium is installed in the Test stage, after the deploy, so a failed install now rolls the release back where before it stopped the run with nothing changed: either way the recorded version is what's live. Both targets live in the caller, like `make deploy`:
   - `deployed-tag` prints the tag currently configured (for example the part after `:` in the app's image) and exits 0, printing nothing on a first deploy.
   - `smoke` exits non-zero unless `IMAGE_TAG` is what's running. For an app, poll its default FQDN until a `/healthz`-style endpoint reports `IMAGE_TAG` and readiness passes, allowing for a cold start. For a job, check its configured image; don't start it, since running a job has side effects.
   - `smoke` runs with `SMOKE_PHASE=release` after the deploy and `SMOKE_PHASE=rollback` after a rollback, so it can skip on a rollback what an older image may predate, or what only slows restoring service (starting a self-check run of each job, for example).
@@ -338,7 +352,7 @@ Notes:
 
     With `SMOKE_BROWSER=1` (`browser-check: true`) it also loads each app's `/` in Chromium (Playwright, pinned in this workflow and in the script, both bumped by Renovate) once `/readyz` passes, and fails on anything but a 200 or on any console error. For a passcode-gated app that is the login page under the real deployed headers, so a broken template or a CSP block rolls back. It never signs in, so no app secret reaches CI.
   - Rolling back redeploys an image, nothing else. A release whose data or schema change the previous version can't read must not rely on it.
-- **Every run records a deploy event**, whatever its outcome: one row in the platform's `Deployments_CL` table (azure-container-apps), posted through the Logs Ingestion API with the run's own Azure login. Columns: `Repo`, `App`, `Environment`, `Version`, `PreviousVersion` (the recorded live tag), `Outcome` (`success`, `untested` when there's no smoke target, `rolled_back` or `failed`), `Trigger` (`renovate` when the released commit is Renovate's, `redeploy` when the run was started by hand to redeploy an existing tag that wasn't held, else `manual`), `CommitSha`, `RunUrl` and `LeadTimeSec` (commit to live; empty for a redeploy). It needs `EVENTS_INGESTION_ENDPOINT` and `EVENTS_DCR_IMMUTABLE_ID` on the environment and `Monitoring Metrics Publisher` on the events rule, all set by github-repos; without the variables the step is skipped with a notice. A post that fails turns the run red, after the issue step, so it never reads as a failed deploy. The Environments page needs no extra step: a job running in a GitHub environment already records a deployment there.
+- **Every run records a deploy event**, whatever its outcome: one row in the platform's `Deployments_CL` table (azure-container-apps), posted through the Logs Ingestion API with the run's own Azure login. Columns: `Repo`, `App`, `Environment`, `Version`, `PreviousVersion` (the recorded live tag), `Outcome` (`success`, `untested` when there's no smoke target, `rolled_back` or `failed`), `Trigger` (`renovate` when the released commit is Renovate's, `redeploy` when the run was started by hand to redeploy an existing tag that wasn't held, else `manual`), `CommitSha`, `RunUrl` and `LeadTimeSec` (commit to live; empty for a redeploy). It needs `EVENTS_INGESTION_ENDPOINT` and `EVENTS_DCR_IMMUTABLE_ID` on the environment and `Monitoring Metrics Publisher` on the events rule, all set by github-repos; without the variables the step is skipped with a notice. A post that fails turns the Report stage red, after the issue step, so it never reads as a failed deploy. A stage that's cancelled (by a person, or by hitting its job limit) skips the Report stage, so a cancelled run neither opens an issue nor records an event. The Environments page needs no extra step: the Deploy stage records one deployment there by running in the environment, and the Test, Rollback and Report stages use it with `deployment: false` (v1.42.0+), so they add none.
 - **A failed deploy opens an issue** labelled `deploy-failed`, @-mentioning the repo owner and linking the run; a repeat failure comments on it and the next success closes it. GitHub emails a failed run only to whoever triggered it, and Renovate's auto-merges trigger most deploys, so without this nobody hears. The caller must grant `issues: write` (and `cd-tag` too, when it calls `cd-publish`); without it the step only warns.
 
 ## Pre-commit CI
