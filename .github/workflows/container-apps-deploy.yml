@@ -37,7 +37,9 @@ name: Container Apps deploy
 # (the issues and the deploy event). They live in
 # container-apps-deploy-stages.yml, called by the `deploy` job below under
 # the deploy lock, because a lock on each job would let another release's
-# deploy in between them. That file's header says more.
+# deploy in between them. That file's header says more. To redeploy after a
+# failure, run the caller by hand with the tag: "Re-run failed jobs" never
+# re-runs the Deploy stage, so it can't land the release.
 #
 # Every run, whatever its outcome, then writes one row to the platform's
 # `Deployments_CL` table (azure-container-apps) through the Logs Ingestion API,
@@ -127,8 +129,9 @@ on:
         default: renovate
       run-workflow:
         description: >-
-          The caller's workflow to run by hand to deploy a held release, as the
-          `deploy-pending` issue names it. github.workflow can't tell: inside
+          The caller's workflow to run by hand to deploy a held release or
+          redeploy a failed one, as the `deploy-pending` and `deploy-failed`
+          issues name it. github.workflow can't tell: inside
           a called workflow it is the top-level caller (cd-tag), which takes no
           version.
         type: string
@@ -548,7 +551,10 @@ jobs:
     concurrency:
       group: container-apps-deploy-${{ github.repository }}-${{ inputs.environment }}
       cancel-in-progress: false
-    uses: ./.github/workflows/container-apps-deploy-stages.yml
+    # `$/` is this repository at this file's own commit, wherever the caller
+    # lives. actionlint doesn't know it yet (rhysd/actionlint#780), so
+    # .github/actionlint.yaml ignores this one line.
+    uses: $/.github/workflows/container-apps-deploy-stages.yml
     # The stages read no secret today, but a called workflow sees none at all,
     # its environment's included, without this: kept so they see what the
     # jobs here did.
@@ -567,6 +573,7 @@ jobs:
       app: ${{ inputs.app }}
       verify-images: ${{ inputs.verify-images }}
       runs-on: ${{ inputs.runs-on }}
+      run-workflow: ${{ inputs.run-workflow }}
       resolves: ${{ needs.gate.outputs.resolves }}
       resolves-note: ${{ needs.gate.outputs.resolves-note }}
       resolves-held: ${{ needs.gate.outputs.resolves-held }}

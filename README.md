@@ -23,10 +23,14 @@ slowest real run. 30 for a test suite, CodeQL or `terraform test`; 20 for
 pre-commit and validate; 10 or less for gates, reports, releases and unlocks.
 The steps that report a failure get a **step** limit inside a looser job
 one, because a job that hits its own limit ends *cancelled* and skips its
-reporting steps: Container Apps deploy's Deploy step 30 (job 45), Smoke test
-40 (job 50) and Roll back 60 (job 70), an image build 60 (job 75),
+reporting steps: an image build 60 (job 75),
 Terraform plan 30 and apply 90 (job 150). A hang there still opens its
-`deploy-failed`, `build-failed` or Terraform failure issue.
+`deploy-failed`, `build-failed` or Terraform failure issue. Container Apps
+deploy's stages (v1.42.0+) go further: every step has a limit, and each
+job's is above the sum of its steps' (Deploy 85, with `make deploy` 30;
+Test 90, with the smoke test 40; Rollback 95, with the redeploy 60; Report
+25), so a hang anywhere, setup included, fails a step and Rollback and
+Report still run.
 
 ## Toolchain from mise
 
@@ -292,16 +296,18 @@ jobs:
       version: ${{ inputs.version }}
 ```
 
-`run-name` names each cd-publish run after the version it deploys (`v0.36.0`) instead of the default title. It belongs in the caller: GitHub ignores `run-name` in a called workflow, so this one can't set it.
+`run-name` names each cd-publish run after the version it deploys (`v0.36.0`) instead of the default title. It belongs in the caller: GitHub ignores `run-name` in a called workflow, so this one can't set it. It only renames runs of cd-publish itself, the ones started by hand (*Run workflow*). A merge's deploy runs inside cd-tag's run, which keeps cd-tag's name.
 
 The deploy runs as separate jobs (v1.42.0+), so the run's graph shows where it stopped, each named for the environment and shown as `deploy / Deploy (dev) / <stage>`:
 
 - **Deploy (dev)** checks provenance, records the live tag and runs `make deploy`.
-- **Test (dev)** runs `make smoke` against the new version. Skipped when the Makefile has no smoke target, or the deploy failed.
+- **Test (dev)** runs `make smoke` against the new version. Skipped when the Makefile has no smoke target, or the deploy failed. Any failure here rolls back, its setup's included (the release is live but unproven), and the summary and issue say whether the smoke test itself failed or the stage failed before it ran.
 - **Rollback (dev)** redeploys and smoke-tests the recorded tag. Runs only when `make deploy` ran and failed or the smoke test failed, `rollback` is on and there is a different tag to return to; skipped otherwise.
-- **Report (dev)** closes the `deploy-pending` issue, opens or closes the `deploy-failed` one and records the deploy event, from the other stages' results.
+- **Report (dev)** closes the `deploy-pending` issue, opens or closes the `deploy-failed` one and records the deploy event, from the other stages' results. Its reporting steps run even if one before them fails.
 
-They live in [`container-apps-deploy-stages.yml`](.github/workflows/container-apps-deploy-stages.yml), which the `deploy` job calls. It is internal: call `container-apps-deploy.yml`, never it.
+To redeploy after a failure, run cd-publish by hand with the tag. *Re-run failed jobs* re-runs only the stages that failed and those after them, never Deploy, so it can't land the release: after a failed smoke test and a good rollback it would smoke-test the release against the rolled-back version and roll back again.
+
+They live in [`container-apps-deploy-stages.yml`](.github/workflows/container-apps-deploy-stages.yml), which the `deploy` job calls through GitHub's `$/` self-reference (this repository at the caller's pinned commit). It is internal: call `container-apps-deploy.yml`, never it. actionlint doesn't know `$/` yet ([rhysd/actionlint#780](https://github.com/rhysd/actionlint/issues/780)), so [`.github/actionlint.yaml`](.github/actionlint.yaml) ignores that one call.
 
 ### Container Apps deploy inputs
 
@@ -312,7 +318,7 @@ They live in [`container-apps-deploy-stages.yml`](.github/workflows/container-ap
 | `target` | `deploy` | Make target to run |
 | `smoke-target` | `smoke` | Make target proving the deployed version works. Skipped when the Makefile has no such target; empty disables it |
 | `live-target` | `deployed-tag` | Make target printing the live image tag (last line of stdout), recorded before the deploy as the rollback version |
-| `browser-check` | `false` | (v1.30.0+) Installs uv and Chromium in the Test stage, then passes `SMOKE_BROWSER=1` to the smoke target, so `scripts/smoke.sh` also loads each app's home page in Chromium: a 200 with no console error (a failed favicon load aside), or the release rolls back. Unauthenticated; skipped on a rollback. Warns if the smoke target ran no browser check (an old copy of smoke.sh) |
+| `browser-check` | `false` | (v1.30.0+) Installs uv and Chromium (in the Test stage since v1.42.0), then passes `SMOKE_BROWSER=1` to the smoke target, so `scripts/smoke.sh` also loads each app's home page in Chromium: a 200 with no console error (a failed favicon load aside), or the release rolls back. Unauthenticated; skipped on a rollback. Warns if the smoke target ran no browser check (an old copy of smoke.sh) |
 | `rollback` | `true` | On a failed deploy or smoke test, redeploy the recorded version. The run still fails |
 | `client-id` | `""` | Overrides the environment's `AZURE_CLIENT_ID` |
 | `tenant-id` | `""` | Overrides the environment's `AZURE_TENANT_ID` |
@@ -352,8 +358,8 @@ Notes:
 
     With `SMOKE_BROWSER=1` (`browser-check: true`) it also loads each app's `/` in Chromium (Playwright, pinned in this workflow and in the script, both bumped by Renovate) once `/readyz` passes, and fails on anything but a 200 or on any console error. For a passcode-gated app that is the login page under the real deployed headers, so a broken template or a CSP block rolls back. It never signs in, so no app secret reaches CI.
   - Rolling back redeploys an image, nothing else. A release whose data or schema change the previous version can't read must not rely on it.
-- **Every run records a deploy event**, whatever its outcome: one row in the platform's `Deployments_CL` table (azure-container-apps), posted through the Logs Ingestion API with the run's own Azure login. Columns: `Repo`, `App`, `Environment`, `Version`, `PreviousVersion` (the recorded live tag), `Outcome` (`success`, `untested` when there's no smoke target, `rolled_back` or `failed`), `Trigger` (`renovate` when the released commit is Renovate's, `redeploy` when the run was started by hand to redeploy an existing tag that wasn't held, else `manual`), `CommitSha`, `RunUrl` and `LeadTimeSec` (commit to live; empty for a redeploy). It needs `EVENTS_INGESTION_ENDPOINT` and `EVENTS_DCR_IMMUTABLE_ID` on the environment and `Monitoring Metrics Publisher` on the events rule, all set by github-repos; without the variables the step is skipped with a notice. A post that fails turns the Report stage red, after the issue step, so it never reads as a failed deploy. A stage that's cancelled (by a person, or by hitting its job limit) skips the Report stage, so a cancelled run neither opens an issue nor records an event. The Environments page needs no extra step: the Deploy stage records one deployment there by running in the environment, and the Test, Rollback and Report stages use it with `deployment: false` (v1.42.0+), so they add none.
-- **A failed deploy opens an issue** labelled `deploy-failed`, @-mentioning the repo owner and linking the run; a repeat failure comments on it and the next success closes it. GitHub emails a failed run only to whoever triggered it, and Renovate's auto-merges trigger most deploys, so without this nobody hears. The caller must grant `issues: write` (and `cd-tag` too, when it calls `cd-publish`); without it the step only warns.
+- **Every run records a deploy event**, whatever its outcome: one row in the platform's `Deployments_CL` table (azure-container-apps), posted through the Logs Ingestion API with the run's own Azure login. Columns: `Repo`, `App`, `Environment`, `Version`, `PreviousVersion` (the recorded live tag), `Outcome` (`success`, `untested` when there's no smoke target, `rolled_back` or `failed`), `Trigger` (`renovate` when the released commit is Renovate's, `redeploy` when the run was started by hand to redeploy an existing tag that wasn't held, else `manual`), `CommitSha`, `RunUrl` and `LeadTimeSec` (commit to live; empty for a redeploy). It needs `EVENTS_INGESTION_ENDPOINT` and `EVENTS_DCR_IMMUTABLE_ID` on the environment and `Monitoring Metrics Publisher` on the events rule, all set by github-repos; without the variables the step is skipped with a notice. A post that fails turns the Report stage red, after the issue step, so it never reads as a failed deploy. A stage that's cancelled (by a person, or by hitting its job limit) skips the Report stage, so a cancelled run neither opens an issue nor records an event. The Environments page needs no extra step: the Deploy stage records one deployment there by running in the environment, and the Test, Rollback and Report stages use it with `deployment: false` (v1.42.0+), so they add none. That deployment's status is the Deploy stage's, so it only says `make deploy` succeeded (Azure accepted the image), not whether the smoke test passed or the release was rolled back. The real outcome is this event (obsview's deploys view) and the `deploy-failed` issue. Marking the deployment from Report would need every caller to grant `deployments: write`.
+- **A failed deploy opens an issue** labelled `deploy-failed`, @-mentioning the repo owner and linking the run; a repeat failure comments on it and the next success closes it. It says which stage failed (`make deploy`, the smoke test, or the Test stage's setup before the smoke test ran) and what became of the rollback (held, failed, couldn't start, off, or nothing to return to), and tells you to redeploy by running cd-publish with the tag, not *Re-run failed jobs* (v1.42.0+). GitHub emails a failed run only to whoever triggered it, and Renovate's auto-merges trigger most deploys, so without this nobody hears. The caller must grant `issues: write` (and `cd-tag` too, when it calls `cd-publish`); without it the step only warns.
 
 ## Pre-commit CI
 
