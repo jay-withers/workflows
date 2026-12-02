@@ -129,6 +129,17 @@ the way it is. Read it before changing the workflow, and keep it current.
   squash-merged still counts as Renovate's. Accepted because Renovate PRs
   here are automerged and not hand-edited. If that changes, checking the
   committer or the PR's own commits would close the gap.
+- **Container Apps deploy's stages are a nested reusable workflow**
+  (2026-12-02). `container-apps-deploy.yml`'s `deploy` job calls
+  `container-apps-deploy-stages.yml` under the deploy lock, so one
+  `concurrency` group spans Deploy, Test, Rollback and Report. A group on
+  each job lets another release deploy between them (and a newer pending
+  job would cancel an older run's pending stage); a workflow-level group
+  would queue the gate too, so a replaced pending run would never open its
+  hold. The local `./` path is the one actionlint accepts; GitHub's newer
+  `$/` self-reference isn't supported by actionlint yet (rhysd/actionlint
+  #780). Only Deploy creates a GitHub deployment; the others use
+  `deployment: false`.
 - The rules in "Rules that are easy to break" above are decisions too: check
   names, permissions from the caller, `secrets: inherit`, never cancelling an
   apply. Don't re-open them in a review.
