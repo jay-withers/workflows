@@ -37,7 +37,7 @@
 # for a passcode-gated app that is the login page under the real deployed
 # headers, so a broken base template, a missing asset or a CSP block fails the
 # release. Needs uv, and Chromium's system libraries already installed
-# (container-apps-deploy.yml installs both before deploying; on a laptop,
+# (container-apps-deploy.yml's Test stage installs both first; on a laptop,
 # `uvx --from playwright playwright install-deps chromium` once). Not on a
 # rollback. A failed favicon load is ignored: several apps serve none.
 set -euo pipefail

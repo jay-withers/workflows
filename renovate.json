@@ -45,9 +45,9 @@
       "customType": "regex",
       "datasourceTemplate": "pypi",
       "depNameTemplate": "playwright",
-      "description": "The browser check's Playwright is pinned in container-apps-deploy.yml's job env and as smoke.sh's fallback, where no built-in manager looks. Both match, so one PR moves them together.",
+      "description": "The browser check's Playwright is pinned in container-apps-deploy-stages.yml's job env and as smoke.sh's fallback, where no built-in manager looks. Both match, so one PR moves them together.",
       "fileMatch": [
-        "^\\.github/workflows/container-apps-deploy\\.yml$",
+        "^\\.github/workflows/container-apps-deploy-stages\\.yml$",
         "^scripts/smoke\\.sh$"
       ],
       "matchStrings": [

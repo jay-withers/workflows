@@ -25,7 +25,8 @@ is `docs/delivery.md` in `jay-withers/factory`.
   terraform.yml               credential-free init + validate (+ terraform test)
   terraform-deploy.yml        OIDC plan, optional apply, drift check, pending/failed issues
   terraform-unlock.yml        manual force-unlock of a stuck state lock
-  container-apps-deploy.yml   gate, provenance check, make deploy, make smoke, rollback, Deployments_CL row
+  container-apps-deploy.yml   gate, then the stages below under one per-repo/env deploy lock
+  container-apps-deploy-stages.yml  internal: Deploy (provenance, make deploy), Test (make smoke), Rollback, Report (issues, Deployments_CL row) jobs
   docker.yml                  build, optional push, Trivy, provenance + SBOM attestations, image Python, Node and .NET vs mise.toml
   pre-commit.yml              pre-commit run --all-files (optional Terraform toolchain)
   python.yml                  uv + pytest, optional ruff lint, coverage floor, diff-coverage gate, type check, Postgres
@@ -35,6 +36,7 @@ is `docs/delivery.md` in `jay-withers/factory`.
   codeql.yml                  CodeQL per language
   release.yml                 semver tag + GitHub release from Conventional Commits
   _self_*.yml                 this repo's own callers (CI, CodeQL, release) - not for other repos
+.github/actionlint.yaml       ignores actionlint's one false error, on the `$/` stages call (rhysd/actionlint#780)
 tests/go/                     the sample module _self_ci.yml runs go.yml against
 tests/node/                   the sample package _self_ci.yml runs node.yml against
 tests/dotnet/                 the sample solution _self_ci.yml runs dotnet.yml against
@@ -111,7 +113,9 @@ the way it is. Read it before changing the workflow, and keep it current.
   that hits its limit fails instead, so they run. Keep the step limit below
   the job's. Terraform apply gets 90, because some Azure resources take 45
   minutes and a killed apply leaves the state locked
-  (`manual-terraform-unlock` clears it).
+  (`manual-terraform-unlock` clears it). `container-apps-deploy-stages.yml`
+  puts a limit on every step, setup included, with each job's above the
+  sum, so a hang anywhere still lets Rollback and Report run.
 - **`scripts/smoke.sh` keeps its Playwright fallback** (2026-11-30).
   Dropping it so the job env is the only pin was suggested. But one Renovate
   rule (`renovate.json`, `SMOKE_PLAYWRIGHT_VERSION`) moves both pins in the
@@ -128,6 +132,22 @@ the way it is. Read it before changing the workflow, and keep it current.
   squash-merged still counts as Renovate's. Accepted because Renovate PRs
   here are automerged and not hand-edited. If that changes, checking the
   committer or the PR's own commits would close the gap.
+- **Container Apps deploy's stages are a nested reusable workflow**
+  (2026-12-02). `container-apps-deploy.yml`'s `deploy` job calls
+  `container-apps-deploy-stages.yml` under the deploy lock, so one
+  `concurrency` group spans Deploy, Test, Rollback and Report. A group on
+  each job lets another release deploy between them (and a newer pending
+  job would cancel an older run's pending stage); a workflow-level group
+  would queue the gate too, so a replaced pending run would never open its
+  hold. The call uses GitHub's `$/` self-reference, which always resolves
+  to this repository at the caller's pinned commit (`./` is less clearly
+  documented for a caller in another repository). actionlint doesn't know
+  `$/` yet (rhysd/actionlint#780), so `.github/actionlint.yaml` ignores
+  that one call; drop the ignore once it does. Only Deploy creates a
+  GitHub deployment; the others use `deployment: false`, so the
+  Environments page shows `make deploy`'s result, not the smoke test's or
+  rollback's (that's in Deployments_CL), rather than asking every caller
+  for `deployments: write`.
 - The rules in "Rules that are easy to break" above are decisions too: check
   names, permissions from the caller, `secrets: inherit`, never cancelling an
   apply. Don't re-open them in a review.
