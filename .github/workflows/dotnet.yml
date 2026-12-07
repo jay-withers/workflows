@@ -153,7 +153,7 @@ jobs:
       # up to the repository root, so a solution in a subdirectory can pin its
       # SDK beside it and still inherit the root's tools.
       - name: Setup mise
-        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           working_directory: ${{ github.workspace }}/${{ inputs.working-directory }}
 
@@ -376,7 +376,7 @@ jobs:
       # `git diff`. Same tool and version as python.yml's and go.yml's.
       - name: Setup uv
         if: ${{ !cancelled() && steps.suite.outcome == 'success' && steps.report.outcome == 'success' && inputs.diff-coverage != '' && github.event_name == 'pull_request' }}
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       # Compared with HEAD^1, the merge commit's base-branch parent. Only after
       # a passing suite: a failed test leaves coverage that measures nothing.
