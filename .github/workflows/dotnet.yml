@@ -387,7 +387,7 @@ jobs:
           DIFF_COVERAGE: ${{ inputs.diff-coverage }}
         run: |
           status=0
-          uv tool run diff-cover@11.0.5 coverage/Cobertura.xml \
+          uv tool run diff-cover@12.0.0 coverage/Cobertura.xml \
             --compare-branch=HEAD^1 --fail-under="$DIFF_COVERAGE" \
             --format markdown:diff-coverage.md || status=$?
           if [ ! -f diff-coverage.md ]; then
