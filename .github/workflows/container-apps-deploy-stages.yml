@@ -151,7 +151,7 @@ jobs:
       - &harden-runner
         name: Harden runner
         timeout-minutes: 2
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
@@ -263,7 +263,7 @@ jobs:
         name: Setup mise
         if: steps.mise.outputs.enabled == 'true'
         timeout-minutes: 10
-        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           working_directory: ${{ github.workspace }}
           install_args: terraform
@@ -407,7 +407,7 @@ jobs:
       - name: Setup uv for the browser check
         if: inputs.browser-check
         timeout-minutes: 5
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Install Chromium for the browser check
         if: inputs.browser-check
