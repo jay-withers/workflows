@@ -54,7 +54,7 @@ phase="${SMOKE_PHASE:-release}"
 browser="${SMOKE_BROWSER:-0}"
 # Pinned rather than floating, so the check can't change under a deploy.
 # container-apps-deploy.yml passes its own pin, which it also installed.
-playwright_version="${SMOKE_PLAYWRIGHT_VERSION:-1.65.2}"
+playwright_version="${SMOKE_PLAYWRIGHT_VERSION:-1.65.3}"
 browser_installed=0
 body_file="$(mktemp)"
 trap 'rm -f "$body_file"' EXIT

@@ -140,7 +140,7 @@ jobs:
       # The Playwright the browser check installs and runs (browser-check: true),
       # passed to scripts/smoke.sh so both use the same one. Renovate bumps it
       # here and smoke.sh's fallback together (renovate.json's custom manager).
-      SMOKE_PLAYWRIGHT_VERSION: "1.65.2"
+      SMOKE_PLAYWRIGHT_VERSION: "1.65.3"
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "0"
     steps:
