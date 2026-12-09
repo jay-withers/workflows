@@ -344,28 +344,31 @@ jobs:
         timeout-minutes: 5
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      # apt only if Chromium won't launch: the runner's Chrome normally brings its libraries,
+      # apt only if Chromium won't render a page: the runner's Chrome normally brings its libraries,
       # and a crawling Ubuntu mirror has timed out --with-deps installs mid-download.
       - name: Install Chromium for the browser check
         if: inputs.browser-check
         timeout-minutes: 10
         run: |
           pw=(uv run --quiet --no-project --with "playwright==$SMOKE_PLAYWRIGHT_VERSION")
-          launches() {
-            "${pw[@]}" python -c 'from playwright.sync_api import sync_playwright as s; p = s().start(); p.chromium.launch().close(); p.stop()'
+          # Rendering a page, as smoke.sh does, because some of Chromium's libraries load only then.
+          renders() {
+            "${pw[@]}" python -c 'from playwright.sync_api import sync_playwright as s; p = s().start(); b = p.chromium.launch(); b.new_page().set_content("<p>x</p>"); b.close(); p.stop()'
           }
           "${pw[@]}" playwright install chromium
-          launches && exit 0
-          echo "::warning::Chromium won't launch, so installing its system libraries with apt."
+          renders 2>/dev/null && exit 0
+          echo "::notice::Chromium won't render a page without more system libraries, so installing them with apt."
           # Through sudo, so env vars don't reach apt; a config file does.
+          conf=/etc/apt/apt.conf.d/80-playwright-retries
+          trap 'sudo rm -f "$conf"' EXIT
           printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' |
-            sudo tee /etc/apt/apt.conf.d/80-playwright-retries >/dev/null
+            sudo tee "$conf" >/dev/null
           "${pw[@]}" playwright install-deps chromium || {
             echo "::error::'playwright install-deps chromium' failed, so Chromium's system libraries are missing."
             exit 1
           }
-          launches || {
-            echo "::error::Chromium still won't launch after 'playwright install-deps chromium'."
+          renders || {
+            echo "::error::Chromium still won't render a page after 'playwright install-deps chromium'."
             exit 1
           }
 
