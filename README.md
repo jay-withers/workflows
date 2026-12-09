@@ -362,7 +362,14 @@ Notes:
     	bash "$$script" $(IMAGE_TAG) <resource-group> <image-without-tag> app:<name> job:<name>
     ```
 
-    On Cloud Run (`cloud: gcp`, v1.44.0+) fetch [`scripts/smoke-cloud-run.sh`](scripts/smoke-cloud-run.sh) the same way and call it as `smoke-cloud-run.sh <tag> <project> <region> <image-without-tag> service:<name>... job:<name>...`. It reads each service's image and URL from `gcloud run services describe --format=json`, polls `<url>/healthz` and `<url>/readyz` as smoke.sh does, checks each job's image with `gcloud run jobs describe`, and runs `gcloud run jobs execute <job> --args=selfcheck --wait` one job at a time (Cloud Run's `--args` keeps the job's env and secrets). The service must answer unauthenticated requests on its `run.app` URL. Cloud Run reserves some paths ending in `z`, so `SMOKE_HEALTH_PATH` and `SMOKE_READY_PATH` can replace `/healthz` and `/readyz`. `SMOKE_PHASE`, `SMOKE_BROWSER`, `SMOKE_TIMEOUT` and `SMOKE_PLAYWRIGHT_VERSION` mean what they do for smoke.sh; a job's run is bounded by its own task timeout, not `SMOKE_JOB_TIMEOUT`.
+    On Cloud Run (`cloud: gcp`, v1.44.0+) fetch [`scripts/smoke-cloud-run.sh`](scripts/smoke-cloud-run.sh) the same way and call it with the service's health and readiness paths, which are required (Cloud Run's front end reserves some paths ending in `z`, so `/healthz` and `/readyz` may never reach the app):
+
+    ```make
+    	SMOKE_HEALTH_PATH=/health SMOKE_READY_PATH=/ready \
+    	bash "$$script" $(IMAGE_TAG) <project> <region> <image-without-tag> service:<name> job:<name>
+    ```
+
+    It reads each service's image and URL from `gcloud run services describe --format=json`, polls `<url>$SMOKE_HEALTH_PATH` and `<url>$SMOKE_READY_PATH` as smoke.sh polls `/healthz` and `/readyz`, and checks each job's image with `gcloud run jobs describe`. It then starts a selfcheck of every job (`gcloud run jobs execute <job> --args=selfcheck --tasks=1 --task-timeout=<SMOKE_JOB_TIMEOUT>s --async`; Cloud Run's `--args` keeps the job's env and secrets) and polls them all under one `SMOKE_JOB_TIMEOUT` deadline (default 600 seconds), failing on the first that fails or outlasts it. The service must answer unauthenticated requests on its `run.app` URL. `SMOKE_PHASE`, `SMOKE_BROWSER`, `SMOKE_TIMEOUT` and `SMOKE_PLAYWRIGHT_VERSION` mean what they do for smoke.sh.
 
     With `SMOKE_BROWSER=1` (`browser-check: true`) it also loads each app's `/` in Chromium (Playwright, pinned in this workflow and in the script, both bumped by Renovate) once `/readyz` passes, and fails on anything but a 200 or on any console error. For a passcode-gated app that is the login page under the real deployed headers, so a broken template or a CSP block rolls back. It never signs in, so no app secret reaches CI.
   - Rolling back redeploys an image, nothing else. A release whose data or schema change the previous version can't read must not rely on it.

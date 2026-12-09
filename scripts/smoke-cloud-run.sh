@@ -4,23 +4,28 @@
 #   smoke-cloud-run.sh <tag> <project> <region> <image-without-tag> service:<name>... job:<name>...
 #
 # Services scale to zero, so Cloud Run accepting the image proves nothing: each service's /healthz
-# must report the tag, through a cold start. Each job gets one `selfcheck` run, which sends nothing.
-# SMOKE_BROWSER=1 also loads each home page in Chromium. On SMOKE_PHASE=rollback the old image
-# has already run here, so selfcheck and the browser are skipped.
-# Cloud Run reserves some paths ending in z, so SMOKE_HEALTH_PATH and SMOKE_READY_PATH can move
-# /healthz and /readyz.
+# health path must report the tag, through a cold start. Each job gets one `selfcheck` run, which
+# sends nothing. SMOKE_BROWSER=1 also loads each home page in Chromium. On SMOKE_PHASE=rollback the
+# old image has already run here, so selfcheck and the browser are skipped.
+#
+# SMOKE_HEALTH_PATH and SMOKE_READY_PATH are required: Cloud Run's front end reserves some paths
+# ending in z, so /healthz and /readyz may never reach the app.
 set -euo pipefail
 
 if [[ $# -lt 5 ]]; then
   echo "usage: $0 <tag> <project> <region> <image-without-tag> service:<name>|job:<name>..." >&2
   exit 2
 fi
+if [[ -z "${SMOKE_HEALTH_PATH:-}" || -z "${SMOKE_READY_PATH:-}" ]]; then
+  echo "usage: set SMOKE_HEALTH_PATH and SMOKE_READY_PATH to the service's health and readiness paths (e.g. /health and /ready)" >&2
+  exit 2
+fi
 tag="$1" project="$2" region="$3" image="$4:$1"
 shift 4
 timeout="${SMOKE_TIMEOUT:-300}"
+job_timeout="${SMOKE_JOB_TIMEOUT:-600}"
 phase="${SMOKE_PHASE:-release}"
-health_path="${SMOKE_HEALTH_PATH:-/healthz}"
-ready_path="${SMOKE_READY_PATH:-/readyz}"
+health_path="$SMOKE_HEALTH_PATH" ready_path="$SMOKE_READY_PATH"
 browser="${SMOKE_BROWSER:-0}"
 # Pinned so the check can't change under a deploy.
 playwright_version="${SMOKE_PLAYWRIGHT_VERSION:-1.65.3}"
@@ -28,6 +33,7 @@ browser_installed=0
 body_file="$(mktemp)"
 trap 'rm -f "$body_file"' EXIT
 where=(--region "$region" --project "$project")
+started=()
 
 fail() {
   echo "smoke: FAIL: $*" >&2
@@ -48,7 +54,8 @@ gcloud_read() {
 
 check_service() {
   local name="$1" svc url latest ready configured deadline body code version
-  svc="$(gcloud_read run services describe "$name" "${where[@]}" --format=json)"
+  svc="$(gcloud_read run services describe "$name" "${where[@]}" --format=json)" ||
+    fail "could not describe $name"
   configured="$(jq -r '.spec.template.spec.containers[0].image' <<<"$svc")"
   [[ "$configured" == "$image" ]] || fail "$name is configured with $configured, not $image"
   url="$(jq -r '.status.url // empty' <<<"$svc")"
@@ -65,8 +72,9 @@ check_service() {
       if [[ "$version" == "$tag" ]]; then
         break
       elif [[ -z "$version" ]]; then
-        ready="$(gcloud_read run services describe "$name" "${where[@]}" --format=json |
-          jq -r '.status.latestReadyRevisionName')"
+        svc="$(gcloud_read run services describe "$name" "${where[@]}" --format=json)" ||
+          fail "could not describe $name"
+        ready="$(jq -r '.status.latestReadyRevisionName' <<<"$svc")"
         [[ "$ready" == "$latest" ]] && break
       fi
     fi
@@ -75,7 +83,7 @@ check_service() {
     sleep 10
   done
 
-  # An image from before `version` may predate /readyz too, and it has already run here.
+  # An image from before `version` may predate the ready path too, and it has already run here.
   if [[ "$phase" == rollback && -z "$version" ]]; then
     echo "smoke: $name: $tag live (rollback to an image without version; $ready_path not checked)"
     return 0
@@ -134,17 +142,41 @@ PY
 }
 
 check_job() {
-  local name="$1" configured
-  configured="$(gcloud_read run jobs describe "$name" "${where[@]}" --format=json |
-    jq -r '.spec.template.spec.template.spec.containers[0].image')"
+  local name="$1" job configured execution
+  job="$(gcloud_read run jobs describe "$name" "${where[@]}" --format=json)" ||
+    fail "could not describe job $name"
+  configured="$(jq -r '.spec.template.spec.template.spec.containers[0].image' <<<"$job")"
   [[ "$configured" == "$image" ]] || fail "job $name is configured with $configured, not $image"
   echo "smoke: job $name: configured with $tag"
   [[ "$phase" != rollback ]] || return 0
 
   # Unlike Container Apps' --args, Cloud Run's overrides only the args and keeps env and secrets.
-  gcloud run jobs execute "$name" "${where[@]}" --args=selfcheck --wait ||
-    fail "job $name: selfcheck run failed. Logs: gcloud run jobs executions list --job $name --region $region --project $project"
-  echo "smoke: job $name: selfcheck run succeeded"
+  execution="$(gcloud run jobs execute "$name" "${where[@]}" --args=selfcheck --tasks=1 \
+    --task-timeout="${job_timeout}s" --async --format='value(metadata.name)')" || execution=""
+  [[ -n "$execution" ]] || fail "job $name: could not start a selfcheck run"
+  echo "smoke: job $name: selfcheck run $execution started"
+  started+=("$name/$execution")
+}
+
+wait_for_runs() {
+  local entry name execution run status message deadline=$((SECONDS + job_timeout))
+  for entry in "${started[@]}"; do
+    name="${entry%%/*}" execution="${entry#*/}"
+    while :; do
+      run="$(gcloud_read run jobs executions describe "$execution" "${where[@]}" --format=json)" ||
+        fail "could not describe job $name's selfcheck run $execution"
+      status="$(jq -r '[.status.conditions[]? | select(.type == "Completed")][0].status // "Unknown"' <<<"$run")"
+      case "$status" in
+        True) echo "smoke: job $name: selfcheck run succeeded"; break ;;
+        False)
+          message="$(jq -r '[.status.conditions[]? | select(.type == "Completed")][0].message // ""' <<<"$run")"
+          fail "job $name: selfcheck run $execution failed: $message. Logs: gcloud run jobs executions describe $execution --region $region --project $project" ;;
+      esac
+      ((SECONDS < deadline)) || fail "job $name: selfcheck run $execution still running after ${job_timeout}s"
+      echo "smoke: job $name: selfcheck run $execution still running"
+      sleep 10
+    done
+  done
 }
 
 for target in "$@"; do
@@ -154,3 +186,4 @@ for target in "$@"; do
     *) echo "smoke: unknown target $target (want service:<name> or job:<name>)" >&2; exit 2 ;;
   esac
 done
+((${#started[@]} == 0)) || wait_for_runs

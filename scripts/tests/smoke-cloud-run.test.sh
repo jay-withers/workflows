@@ -9,6 +9,7 @@ passed=0 failed=0
 #   service-<name>.json, job-<name>.json  what `describe` prints
 #   describe-fails-<name>                 that many describes of <name> fail first
 #   execute-<name>.rc                     exit code of `jobs execute <name>` (default 0)
+#   status-<name>                         its run's Completed status, one line per describe; the last repeats (default True)
 #   http/<path>                           "<code> <body>" lines, one per call; the last repeats
 setup() {
   stub="$(mktemp -d)"
@@ -18,6 +19,17 @@ setup() {
 echo "$*" >>"$STUB/gcloud.log"
 name="$4"
 case "$1 $2 $3" in
+  "run jobs executions")
+    execution="$5" job="${5%-run}"
+    count="$STUB/.count-$execution"
+    n=$(( $(cat "$count" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" >"$count"
+    status=True
+    if [[ -f "$STUB/status-$job" ]]; then
+      status="$(sed -n "${n}p" "$STUB/status-$job")"
+      [[ -n "$status" ]] || status="$(tail -n 1 "$STUB/status-$job")"
+    fi
+    jq -n --arg s "$status" '{status: {conditions: [{type: "Completed", status: $s, message: "task exited 1"}]}}' ;;
   "run services describe" | "run jobs describe")
     kind="${2%s}"
     if [[ -f "$STUB/describe-fails-$name" ]]; then
@@ -30,7 +42,9 @@ case "$1 $2 $3" in
     fi
     cat "$STUB/$kind-$name.json" ;;
   "run jobs execute")
-    exit "$(cat "$STUB/execute-$name.rc" 2>/dev/null || echo 0)" ;;
+    rc="$(cat "$STUB/execute-$name.rc" 2>/dev/null || echo 0)"
+    ((rc == 0)) && echo "$name-run"
+    exit "$rc" ;;
   *) echo "unexpected gcloud $*" >&2; exit 99 ;;
 esac
 SH
@@ -86,8 +100,10 @@ http() { # path line...
   printf '%s\n' "$@" >"$stub/http/$path"
 }
 
+# Set empty to leave a path unset.
 run() {
-  STUB="$stub" PATH="$stub/bin:$PATH" bash "$script" "$@" >"$stub/out" 2>&1
+  STUB="$stub" PATH="$stub/bin:$PATH" SMOKE_HEALTH_PATH="${SMOKE_HEALTH_PATH-/healthz}" \
+    SMOKE_READY_PATH="${SMOKE_READY_PATH-/readyz}" bash "$script" "$@" >"$stub/out" 2>&1
 }
 
 check() {
@@ -117,6 +133,16 @@ test_usage_needs_a_target() {
   [[ $? == 2 ]] && grep -q usage "$stub/out"
 }
 check "usage needs a target" test_usage_needs_a_target
+
+test_usage_needs_the_health_and_ready_paths() {
+  setup
+  healthy
+  SMOKE_HEALTH_PATH='' run v1.2.0 proj europe-west1 "$image" service:web
+  [[ $? == 2 ]] && grep -q "SMOKE_HEALTH_PATH and SMOKE_READY_PATH" "$stub/out" || return 1
+  SMOKE_READY_PATH='' run v1.2.0 proj europe-west1 "$image" service:web
+  [[ $? == 2 ]] && [[ ! -e "$stub/gcloud.log" ]]
+}
+check "usage needs the health and ready paths" test_usage_needs_the_health_and_ready_paths
 
 test_passes_when_service_reports_the_tag_and_is_ready() {
   setup
@@ -196,18 +222,49 @@ test_retries_a_failed_describe() {
 }
 check "retries a failed describe" test_retries_a_failed_describe
 
+test_fails_naming_a_service_it_could_not_describe() {
+  setup
+  healthy
+  echo 4 >"$stub/describe-fails-web"
+  ! run v1.2.0 proj europe-west1 "$image" service:web && grep -q "smoke: FAIL: could not describe web" "$stub/out"
+}
+check "fails naming a service it could not describe" test_fails_naming_a_service_it_could_not_describe
+
+test_fails_naming_a_job_it_could_not_describe() {
+  setup
+  job sync "$image:v1.2.0"
+  echo 4 >"$stub/describe-fails-sync"
+  ! run v1.2.0 proj europe-west1 "$image" job:sync && grep -q "smoke: FAIL: could not describe job sync" "$stub/out"
+}
+check "fails naming a job it could not describe" test_fails_naming_a_job_it_could_not_describe
+
 test_runs_a_selfcheck_of_each_job() {
   setup
   healthy
   job sync "$image:v1.2.0"
   job backup "$image:v1.2.0"
   run v1.2.0 proj europe-west1 "$image" service:web job:sync job:backup || return 1
+  local execute="--region europe-west1 --project proj --args=selfcheck --tasks=1 --task-timeout=600s --async"
   grep -q "run jobs describe sync --region europe-west1 --project proj --format=json" "$stub/gcloud.log" &&
-    grep -q "run jobs execute sync --region europe-west1 --project proj --args=selfcheck --wait" "$stub/gcloud.log" &&
-    grep -q "run jobs execute backup --region europe-west1 --project proj --args=selfcheck --wait" "$stub/gcloud.log" &&
-    grep -q "job sync: selfcheck run succeeded" "$stub/out"
+    grep -q "run jobs execute sync $execute" "$stub/gcloud.log" &&
+    grep -q "run jobs execute backup $execute" "$stub/gcloud.log" &&
+    grep -q "run jobs executions describe sync-run --region europe-west1 --project proj --format=json" "$stub/gcloud.log" &&
+    grep -q "job sync: selfcheck run succeeded" "$stub/out" &&
+    grep -q "job backup: selfcheck run succeeded" "$stub/out"
 }
 check "runs a selfcheck of each job" test_runs_a_selfcheck_of_each_job
+
+test_starts_every_selfcheck_before_waiting_for_any() {
+  setup
+  job sync "$image:v1.2.0"
+  job backup "$image:v1.2.0"
+  printf 'Unknown\nTrue\n' >"$stub/status-sync"
+  SMOKE_JOB_TIMEOUT=120 run v1.2.0 proj europe-west1 "$image" job:sync job:backup || return 1
+  grep -v "jobs describe" "$stub/gcloud.log" | sed -n 2p | grep -q "execute backup" &&
+    grep -q -- "--task-timeout=120s" "$stub/gcloud.log" &&
+    grep -q "job sync: selfcheck run sync-run still running" "$stub/out"
+}
+check "starts every selfcheck before waiting for any" test_starts_every_selfcheck_before_waiting_for_any
 
 test_fails_when_a_job_runs_another_image() {
   setup
@@ -221,10 +278,30 @@ check "fails when a job runs another image" test_fails_when_a_job_runs_another_i
 test_fails_when_a_selfcheck_fails() {
   setup
   job sync "$image:v1.2.0"
-  echo 1 >"$stub/execute-sync.rc"
-  ! run v1.2.0 proj europe-west1 "$image" job:sync && grep -q "job sync: selfcheck run failed" "$stub/out"
+  job backup "$image:v1.2.0"
+  echo False >"$stub/status-backup"
+  ! run v1.2.0 proj europe-west1 "$image" job:sync job:backup &&
+    grep -q "job sync: selfcheck run succeeded" "$stub/out" &&
+    grep -q "smoke: FAIL: job backup: selfcheck run backup-run failed: task exited 1" "$stub/out"
 }
 check "fails when a selfcheck fails" test_fails_when_a_selfcheck_fails
+
+test_fails_when_a_selfcheck_cannot_start() {
+  setup
+  job sync "$image:v1.2.0"
+  echo 1 >"$stub/execute-sync.rc"
+  ! run v1.2.0 proj europe-west1 "$image" job:sync && grep -q "smoke: FAIL: job sync: could not start a selfcheck run" "$stub/out"
+}
+check "fails when a selfcheck cannot start" test_fails_when_a_selfcheck_cannot_start
+
+test_fails_when_a_selfcheck_outlasts_the_job_timeout() {
+  setup
+  job sync "$image:v1.2.0"
+  echo Unknown >"$stub/status-sync"
+  ! SMOKE_JOB_TIMEOUT=0 run v1.2.0 proj europe-west1 "$image" job:sync &&
+    grep -q "smoke: FAIL: job sync: selfcheck run sync-run still running after 0s" "$stub/out"
+}
+check "fails when a selfcheck outlasts the job timeout" test_fails_when_a_selfcheck_outlasts_the_job_timeout
 
 test_rollback_skips_selfcheck_and_browser() {
   setup
@@ -255,7 +332,7 @@ test_browser_check_loads_the_home_page() {
 }
 check "browser check loads the home page" test_browser_check_loads_the_home_page
 
-test_health_and_ready_paths_can_be_overridden() {
+test_health_and_ready_paths_are_the_callers() {
   setup
   service web "$image:v1.2.0"
   http health '200 {"version":"v1.2.0"}'
@@ -263,7 +340,7 @@ test_health_and_ready_paths_can_be_overridden() {
   SMOKE_TIMEOUT=0 SMOKE_HEALTH_PATH=/health SMOKE_READY_PATH=/ready run v1.2.0 proj europe-west1 "$image" service:web &&
     ! grep -q z "$stub/curl.log"
 }
-check "health and ready paths can be overridden" test_health_and_ready_paths_can_be_overridden
+check "health and ready paths are the caller's" test_health_and_ready_paths_are_the_callers
 
 test_rejects_an_unknown_target() {
   setup
