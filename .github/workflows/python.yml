@@ -229,8 +229,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
 
-      # apt only if Chromium won't launch: the runner's Chrome normally brings its libraries,
-      # and a crawling Ubuntu mirror has timed out --with-deps installs mid-download.
+      # The cache holds the browser, not the apt libraries it links against.
       - name: Install Playwright Chromium
         if: ${{ inputs.playwright }}
         working-directory: ${{ inputs.working-directory }}
@@ -245,24 +244,7 @@ jobs:
           for extra in $EXTRAS; do
             args+=(--extra "$extra")
           done
-          pw=(uv run "${args[@]}")
-          launches() {
-            "${pw[@]}" python -c 'from playwright.sync_api import sync_playwright as s; p = s().start(); p.chromium.launch().close(); p.stop()'
-          }
-          "${pw[@]}" playwright install chromium
-          launches && exit 0
-          echo "::warning::Chromium won't launch, so installing its system libraries with apt."
-          # Through sudo, so env vars don't reach apt; a config file does.
-          printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' |
-            sudo tee /etc/apt/apt.conf.d/80-playwright-retries >/dev/null
-          "${pw[@]}" playwright install-deps chromium || {
-            echo "::error::'playwright install-deps chromium' failed, so Chromium's system libraries are missing."
-            exit 1
-          }
-          launches || {
-            echo "::error::Chromium still won't launch after 'playwright install-deps chromium'."
-            exit 1
-          }
+          uv run "${args[@]}" playwright install --with-deps chromium
 
       - name: Run ${{ inputs.command }}
         id: suite
