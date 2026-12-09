@@ -80,6 +80,13 @@ repos:
         entry: 'uses:\s*\S+@(?![0-9a-f]{40}\b)'
         files: ^\.github/(workflows|actions)/.*\.ya?ml$
 
+      - id: script-tests
+        name: scripts' tests
+        language: system
+        entry: scripts/tests/smoke-cloud-run.test.sh
+        pass_filenames: false
+        files: ^scripts/
+
   - repo: https://github.com/python-jsonschema/check-jsonschema
     rev: 5cd68003238a7d47422b94d96a5fa492667cc92c # frozen: 0.40.0
     hooks:

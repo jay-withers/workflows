@@ -45,10 +45,11 @@
       "customType": "regex",
       "datasourceTemplate": "pypi",
       "depNameTemplate": "playwright",
-      "description": "The browser check's Playwright is pinned in container-apps-deploy-stages.yml's job env and as smoke.sh's fallback, where no built-in manager looks. Both match, so one PR moves them together.",
+      "description": "The browser check's Playwright is pinned in container-apps-deploy-stages.yml's job env and as smoke.sh's and smoke-cloud-run.sh's fallback, where no built-in manager looks. All match, so one PR moves them together.",
       "fileMatch": [
         "^\\.github/workflows/container-apps-deploy-stages\\.yml$",
-        "^scripts/smoke\\.sh$"
+        "^scripts/smoke\\.sh$",
+        "^scripts/smoke-cloud-run\\.sh$"
       ],
       "matchStrings": [
         "SMOKE_PLAYWRIGHT_VERSION: \"(?<currentValue>[0-9][^\"]*)\"",

@@ -1,10 +1,10 @@
 name: Container Apps deploy
 
-# Rolls a published tag onto a repo's Container Apps by running the caller's own
-# `make deploy IMAGE_TAG=<version>`, so the deploy has one source of truth and local
-# runs can't drift from CI. With a `smoke` target the deploy is proven, and a failure
-# rolls back to `make deployed-tag`'s answer: apps scale to zero, so Azure accepting
-# the image proves nothing.
+# Rolls a published tag onto a repo's Container Apps (or, with `cloud: gcp`, Cloud Run) by
+# running the caller's own `make deploy IMAGE_TAG=<version>`, so the deploy has one source of
+# truth and local runs can't drift from CI. With a `smoke` target the deploy is proven, and a
+# failure rolls back to `make deployed-tag`'s answer: apps scale to zero, so the platform
+# accepting the image proves nothing.
 #
 # Only Renovate's merges deploy themselves; a person's release opens a `deploy-pending`
 # issue and goes live when they run the caller by hand. `deploy-on-merge: all` turns
@@ -60,6 +60,29 @@ on:
           fails. The run still fails, so the deploy-failed issue opens.
         type: boolean
         default: true
+      cloud:
+        description: >-
+          Where the workloads run: `azure` (the default) logs in to Azure with
+          OIDC from the environment's AZURE_* variables; `gcp` (v1.44.0+)
+          exchanges the same GitHub OIDC token for Google credentials through
+          Workload Identity Federation, from its GCP_* variables, and installs
+          gcloud. The deploy event is Azure's, so `gcp` records none.
+        type: string
+        default: azure
+      workload-identity-provider:
+        description: >-
+          With `cloud: gcp`, overrides the environment's
+          GCP_WORKLOAD_IDENTITY_PROVIDER variable: the provider's full name,
+          `projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`.
+        type: string
+        default: ""
+      service-account:
+        description: >-
+          With `cloud: gcp`, overrides the environment's GCP_SERVICE_ACCOUNT
+          variable. Empty (and no variable) uses the federated identity
+          directly.
+        type: string
+        default: ""
       client-id:
         description: Overrides the environment's AZURE_CLIENT_ID variable.
         type: string
@@ -169,6 +192,15 @@ jobs:
               echo "::error::inputs.version must be a tag ref (refs/tags/*) or release tag (v*)."
               exit 1
               ;;
+          esac
+
+      - name: Check the cloud input
+        env:
+          CLOUD: ${{ inputs.cloud }}
+        run: |
+          case "$CLOUD" in
+            azure|gcp) ;;
+            *) echo "::error::cloud must be azure or gcp, not '$CLOUD'."; exit 1 ;;
           esac
 
       # `held` is the tag as written in the editable body; `held-tag` is it only if it is a
@@ -482,6 +514,9 @@ jobs:
       live-target: ${{ inputs.live-target }}
       browser-check: ${{ inputs.browser-check }}
       rollback: ${{ inputs.rollback }}
+      cloud: ${{ inputs.cloud }}
+      workload-identity-provider: ${{ inputs.workload-identity-provider }}
+      service-account: ${{ inputs.service-account }}
       client-id: ${{ inputs.client-id }}
       tenant-id: ${{ inputs.tenant-id }}
       subscription-id: ${{ inputs.subscription-id }}
