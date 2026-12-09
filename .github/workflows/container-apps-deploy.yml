@@ -84,7 +84,7 @@ on:
           Conventional Commit types, space-separated, whose release needs no
           deploy when a person authored it: it neither deploys nor opens a
           `deploy-pending` issue, and goes live with the next release.
-          Renovate's commits (`chore(deps)`) and a breaking `!` never skip,
+          Renovate's commits, a `(deps)` scope and a breaking `!` never skip,
           nor does a release with a major update. Empty turns this off.
         type: string
         default: docs style test ci chore
@@ -336,6 +336,11 @@ jobs:
           for t in $SKIP_TYPES; do skip_re="${skip_re:+$skip_re|}$t"; done
           # shellcheck disable=SC2016 # '^$a' is a regex that never matches
           [ -n "$skip_re" ] && skip_re="^($skip_re)(\\([^)]*\\))?: " || skip_re='^$a'
+          # Renovate's, or a person's skip type; a person's own `(deps)` bump still holds.
+          # shellcheck disable=SC2016 # jq, not shell
+          routine='((.commit.author.name // "") | startswith("renovate"))
+            or ((.commit.message // "") | split("\n")[0]
+                | test($skip) and (test("^[a-z]+\\(deps\\)") | not))'
           version="${INPUT_VERSION#refs/tags/}"
           label=deploy-pending
           number="$NUMBER"
@@ -364,11 +369,9 @@ jobs:
                     ;;
                   ahead)
                     # The API lists at most 250 commits; a commit with no author, or a jq error, counts against.
-                    # A person's commit of a skip type needs no deploy, so it doesn't count either.
-                    others="$(jq -r --arg skip "$skip_re" 'if .total_commits == (.commits | length)
-                      then [.commits[] | select(((.commit.author.name // "") | startswith("renovate"))
-                        or ((.commit.message // "") | split("\n")[0] | test($skip)) | not)] | length
-                      else "unlisted" end' "$range" 2>/dev/null)" || others="unreadable"
+                    others="$(jq -r --arg skip "$skip_re" "if .total_commits == (.commits | length)
+                      then [.commits[] | select(($routine) | not)] | length
+                      else \"unlisted\" end" "$range" 2>/dev/null)" || others="unreadable"
                     if [ "$others" = 0 ] && [ "$MAJORS_RANGE" = "$version...$held" ] && [ "$MAJORS" != true ]; then
                       prs="$(jq -r '[.commits[].commit.message | split("\n")[0]
                         | capture("\\(#(?<n>[0-9]+)\\)$").n | "#" + .] | join(", ")' "$range" 2>/dev/null)" || prs=""
@@ -391,16 +394,23 @@ jobs:
             exit 0
           fi
 
-          commit="$(gh api "repos/$REPOSITORY/commits/$version" --jq '.commit.author.name + "\n" + (.commit.message | split("\n")[0])')"
-          author="${commit%%$'\n'*}"
-          subject="${commit#*$'\n'}"
+          author="$(gh api "repos/$REPOSITORY/commits/$version" --jq .commit.author.name)"
+          # Skip only when every commit since the last release needs no deploy: one built on an
+          # unreleased feat (a failed build, say) carries it. Anything unread falls through to the hold.
           case "$author" in
             renovate*) ;;
             *)
-              if [[ "$subject" =~ $skip_re ]] && [ "$MAJORS" != true ]; then
-                echo "deploy=false" >> "$GITHUB_OUTPUT"
-                echo "\`$version\` needs no deploy (\`${subject%%:*}\`), so it neither deploys nor holds. It goes live with the next release." >> "$GITHUB_STEP_SUMMARY"
-                exit 0
+              if [ "$MAJORS" != true ] && [[ "$MAJORS_RANGE" == *"...$version" ]]; then
+                since="$RUNNER_TEMP/since.json"
+                gh api "repos/$REPOSITORY/compare/$MAJORS_RANGE" > "$since" 2>/dev/null || echo '{}' > "$since"
+                others="$(jq -r --arg skip "$skip_re" "if .total_commits > 0 and .total_commits == (.commits | length)
+                  then [.commits[] | select(($routine) | not)] | length
+                  else \"unlisted\" end" "$since" 2>/dev/null)" || others="unreadable"
+                if [ "$others" = 0 ]; then
+                  echo "deploy=false" >> "$GITHUB_OUTPUT"
+                  echo "\`$version\` needs no deploy (every commit since \`${MAJORS_RANGE%%...*}\` is in skip-types or Renovate's), so it neither deploys nor holds. It goes live with the next release." >> "$GITHUB_STEP_SUMMARY"
+                  exit 0
+                fi
               fi
               ;;
           esac
