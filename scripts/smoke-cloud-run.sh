@@ -7,6 +7,8 @@
 # must report the tag, through a cold start. Each job gets one `selfcheck` run, which sends nothing.
 # SMOKE_BROWSER=1 also loads each home page in Chromium. On SMOKE_PHASE=rollback the old image
 # has already run here, so selfcheck and the browser are skipped.
+# Cloud Run reserves some paths ending in z, so SMOKE_HEALTH_PATH and SMOKE_READY_PATH can move
+# /healthz and /readyz.
 set -euo pipefail
 
 if [[ $# -lt 5 ]]; then
@@ -17,6 +19,8 @@ tag="$1" project="$2" region="$3" image="$4:$1"
 shift 4
 timeout="${SMOKE_TIMEOUT:-300}"
 phase="${SMOKE_PHASE:-release}"
+health_path="${SMOKE_HEALTH_PATH:-/healthz}"
+ready_path="${SMOKE_READY_PATH:-/readyz}"
 browser="${SMOKE_BROWSER:-0}"
 # Pinned so the check can't change under a deploy.
 playwright_version="${SMOKE_PLAYWRIGHT_VERSION:-1.65.3}"
@@ -54,7 +58,7 @@ check_service() {
   deadline=$((SECONDS + timeout))
   while :; do
     version=""
-    code="$(curl -sS -o "$body_file" -w '%{http_code}' --max-time 30 "$url/healthz" || true)"
+    code="$(curl -sS -o "$body_file" -w '%{http_code}' --max-time 30 "$url$health_path" || true)"
     body="$(cat "$body_file" 2>/dev/null || true)"
     if [[ "$code" == 200 ]]; then
       version="$(jq -r '.version // empty' <<<"$body" 2>/dev/null || true)"
@@ -66,19 +70,19 @@ check_service() {
         [[ "$ready" == "$latest" ]] && break
       fi
     fi
-    ((SECONDS < deadline)) || fail "$name: /healthz never reported $tag within ${timeout}s (last: HTTP $code ${body:0:200})"
+    ((SECONDS < deadline)) || fail "$name: $health_path never reported $tag within ${timeout}s (last: HTTP $code ${body:0:200})"
     echo "smoke: $name: waiting (HTTP $code${version:+, version $version})"
     sleep 10
   done
 
   # An image from before `version` may predate /readyz too, and it has already run here.
   if [[ "$phase" == rollback && -z "$version" ]]; then
-    echo "smoke: $name: $tag live (rollback to an image without version; /readyz not checked)"
+    echo "smoke: $name: $tag live (rollback to an image without version; $ready_path not checked)"
     return 0
   fi
 
-  code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 "$url/readyz" || true)"
-  [[ "$code" == 200 ]] || fail "$name: /readyz answered HTTP $code"
+  code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 "$url$ready_path" || true)"
+  [[ "$code" == 200 ]] || fail "$name: $ready_path answered HTTP $code"
   echo "smoke: $name: $tag live and ready on $url"
 
   if [[ "$browser" == 1 && "$phase" != rollback ]]; then
@@ -86,6 +90,7 @@ check_service() {
   fi
 }
 
+# A copy of smoke.sh's: callers fetch each script as a single file.
 check_browser() {
   local name="$1" url="$2"
   command -v uv >/dev/null || fail "SMOKE_BROWSER=1 needs uv on PATH (the repo's mise.toml)"

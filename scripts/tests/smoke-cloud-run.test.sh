@@ -255,6 +255,16 @@ test_browser_check_loads_the_home_page() {
 }
 check "browser check loads the home page" test_browser_check_loads_the_home_page
 
+test_health_and_ready_paths_can_be_overridden() {
+  setup
+  service web "$image:v1.2.0"
+  http health '200 {"version":"v1.2.0"}'
+  http ready '200 {"status":"ok"}'
+  SMOKE_TIMEOUT=0 SMOKE_HEALTH_PATH=/health SMOKE_READY_PATH=/ready run v1.2.0 proj europe-west1 "$image" service:web &&
+    ! grep -q z "$stub/curl.log"
+}
+check "health and ready paths can be overridden" test_health_and_ready_paths_can_be_overridden
+
 test_rejects_an_unknown_target() {
   setup
   run v1.2.0 proj europe-west1 "$image" app:web
