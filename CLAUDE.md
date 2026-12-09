@@ -132,6 +132,11 @@ Read it before changing the workflow, and keep it current.
   squash-merged still counts as Renovate's. Accepted because Renovate PRs
   here are automerged and not hand-edited. If that changes, checking the
   committer or the PR's own commits would close the gap.
+- **`skip-types` trusts the Conventional Commit type** (2026-12-09). A
+  person's `docs`/`style`/`test`/`ci`/`chore` release neither deploys nor
+  holds. commitlint checks the type's form, not its truth, so a mislabelled
+  code change goes live with the next release unasked. Accepted over parsing
+  each language for comment-only diffs.
 - **Container Apps deploy's stages are a nested reusable workflow**
   (2026-12-02). `container-apps-deploy.yml`'s `deploy` job calls
   `container-apps-deploy-stages.yml` under the deploy lock, so one
