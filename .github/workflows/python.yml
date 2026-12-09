@@ -1,26 +1,9 @@
 name: Python
 
-# Reusable Python CI: run a project's test suite with uv.
-#
-# Exists because linting is not testing. A repo calling pre-commit.yml gets
-# ruff, which proves the code parses and is formatted — not that it works. The
-# gap is widest where nobody reads the diff: with Renovate's autoApprove a
-# dependency bump reaches main unattended, so a release that breaks a library
-# boundary merges green unless something runs the suite.
-#
-# Deliberately no internal path filter, unlike terraform.yml. A Python suite is
-# seconds of runner time where a Terraform matrix is minutes, so filtering buys
-# little — and always running sidesteps the trap that file documents, where a
-# required check that gets skipped stays pending and blocks the merge.
-#
-# Optional gates run inside the same job, so turning one on adds no new
-# required check: `lint` (ruff check and ruff format --check, from the
-# project's own locked dev dependencies), `typecheck` (a type checker the
-# project pins, e.g. mypy, for the None-handling and wrong-type bugs a suite
-# only catches on the paths it happens to run), `coverage-min` (a floor on
-# the package's total) and `diff-coverage` (a floor on how much of the code a
-# pull request changes is run by a test). See each input for why it is shaped
-# the way it is.
+# Reusable Python CI: run a project's test suite with uv. Linting is not testing, and with
+# Renovate's autoApprove a dependency bump reaches main unattended. No internal path filter:
+# a skipped required check stays pending. The optional gates run in the same job, so turning
+# one on adds no required check.
 on:
   workflow_call:
     inputs:
@@ -126,18 +109,10 @@ jobs:
     name: Test
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 30
-    # Deliberately no `permissions` block: the token is whatever the caller
-    # grants. A called workflow can never hold more than its caller, so pinning
-    # `contents: read` here would make coverage-pr-comment's
-    # `pull-requests: write` unobtainable no matter what the caller does — the
-    # comment would 403 on every run and only ever log its warning.
-    #
-    # The cost is that a caller with no `permissions` block of its own passes
-    # down the repository default rather than a read-only token, so callers
-    # should set one. Every example in the README does.
+    # No permissions block: pinning `contents: read` here would make coverage-pr-comment's
+    # `pull-requests: write` unobtainable. Callers should set their own.
     steps:
-      # First, so a misconfigured caller hears in seconds rather than after
-      # the toolchain install and a Postgres start.
+      # First, so a misconfigured caller hears in seconds.
       - name: Check inputs
         if: ${{ inputs.diff-coverage != '' || inputs.coverage-min != '' }}
         env:
@@ -158,19 +133,13 @@ jobs:
             fi
           done
 
-      # Depth 2 on a pull request: the checkout is the merge commit, and its
-      # first parent is the base branch as merged against, which is what
-      # diff-coverage diffs against. One extra commit rather than the whole
-      # history, and the base can't move between checkout and diff.
+      # Depth 2: the merge commit's first parent is the base diff-coverage diffs against.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
-      # A repo with a mise.toml at its root gets every tool from it, at the
-      # versions (and, with a mise.lock, the checksums) it pins; the setup
-      # steps below are only for repos that have not moved yet. See
-      # "Toolchain from mise" in the README.
+      # The setup steps below are only for repos without a root mise.toml yet.
       - name: Detect mise.toml
         id: mise
         run: |
@@ -194,8 +163,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: ${{ inputs.working-directory }}/uv.lock
 
-      # uv would otherwise pick whichever interpreter it finds first, or
-      # download its own; point it at the one mise.toml pins, if any.
+      # Otherwise uv picks whichever interpreter it finds first, or downloads its own.
       - name: Check uv comes from mise
         if: steps.mise.outputs.enabled == 'true'
         run: |
@@ -209,10 +177,7 @@ jobs:
             "$python" --version
           fi
 
-      # `docker run` rather than a `services:` block, which cannot be made
-      # conditional: a service with an empty image is a workflow error, so
-      # declaring one unconditionally would impose Postgres on every caller.
-      # A step, unlike a service, can simply be skipped.
+      # A step, not a `services:` block, which can't be made conditional.
       - name: Start Postgres
         if: ${{ inputs.postgres != '' }}
         env:
@@ -221,9 +186,7 @@ jobs:
           docker run -d --name ci-postgres \
             -e POSTGRES_PASSWORD=postgres \
             -p 5432:5432 "$IMAGE"
-          # Poll rather than trust a fixed sleep: initdb's duration varies with
-          # the runner, and a suite that connects too early fails in a way that
-          # reads like a broken test.
+          # Poll: initdb's time varies, and connecting too early reads like a broken test.
           for _ in $(seq 1 60); do
             if docker exec ci-postgres pg_isready -U postgres -q; then
               echo "POSTGRES_TEST_DSN=postgresql://postgres:postgres@localhost:5432/postgres" \
@@ -236,9 +199,7 @@ jobs:
           docker logs ci-postgres >&2
           exit 1
 
-      # Keyed on the Playwright version the project locks, because each release
-      # pins its own browser build: a cache from another version is a miss
-      # that `playwright install` would download over anyway.
+      # Each Playwright release pins its own browser build, so key the cache on it.
       - name: Detect Playwright version
         id: playwright
         if: ${{ inputs.playwright }}
@@ -268,10 +229,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
 
-      # --with-deps on every run, cache hit or not: the cache holds the browser,
-      # not the apt packages it links against (libnss3, libasound2...), and a
-      # fresh runner has neither. With the browser cached this is the apt step
-      # alone.
+      # The cache holds the browser, not the apt libraries it links against.
       - name: Install Playwright Chromium
         if: ${{ inputs.playwright }}
         working-directory: ${{ inputs.working-directory }}
@@ -292,8 +250,7 @@ jobs:
         id: suite
         working-directory: ${{ inputs.working-directory }}
         env:
-          # Through the environment rather than interpolated into the script:
-          # an input expanded directly into `run` is executed by the shell.
+          # An input expanded directly into `run` would be executed by the shell.
           EXTRAS: ${{ inputs.extras }}
           LOCKED: ${{ inputs.locked }}
           COMMAND: ${{ inputs.command }}
@@ -308,16 +265,8 @@ jobs:
             args+=(--extra "$extra")
           done
           read -ra command <<< "$COMMAND"
-          # pytest-cov comes in through --with rather than being expected in the
-          # project's dev extra. It is an ephemeral overlay, so a consuming repo
-          # needs no coverage dependency and no lockfile churn to turn this on,
-          # and --with does not invalidate the --locked assertion above.
-          #
-          # Appended to `command` rather than folded into the `command` input so
-          # the override stays free for its own purpose: a repo passing
-          # `command: pytest -x` must not silently lose its coverage, and one
-          # passing `python -m unittest` must not be handed flags it cannot
-          # parse.
+          # Through --with, so a repo needs no coverage dependency. Appended to `command` so a repo's own
+          # `command` doesn't silently lose coverage.
           if [ -n "$COVERAGE" ]; then
             args+=(--with pytest-cov)
             command+=(--cov="$COVERAGE" --cov-report=term-missing)
@@ -328,10 +277,7 @@ jobs:
           fi
           uv run "${args[@]}" "${command[@]}"
 
-      # Runs when the suite ran, pass or fail: a failing test and a type error
-      # are separate news, and one run should report both rather than make the
-      # author push twice to find the second. Not after a setup failure, which
-      # would only fail again here with the same cause.
+      # Whenever the suite ran, pass or fail, so one push reports every finding.
       - name: Type check
         if: ${{ !cancelled() && inputs.typecheck != '' && (steps.suite.outcome == 'success' || steps.suite.outcome == 'failure') }}
         working-directory: ${{ inputs.working-directory }}
@@ -350,8 +296,7 @@ jobs:
           read -ra command <<< "$TYPECHECK"
           uv run "${args[@]}" "${command[@]}"
 
-      # Same `if` as Type check, so one push reports every finding. Both ruff
-      # commands run before the step fails, for the same reason.
+      # Same `if` as Type check.
       - name: Lint
         if: ${{ !cancelled() && inputs.lint && (steps.suite.outcome == 'success' || steps.suite.outcome == 'failure') }}
         working-directory: ${{ inputs.working-directory }}
@@ -366,8 +311,7 @@ jobs:
           for extra in $EXTRAS; do
             args+=(--extra "$extra")
           done
-          # Asked of the project's environment, not PATH: `uv run ruff` would
-          # fall back to any ruff the runner has, at whatever version.
+          # Asked of the project's environment: `uv run ruff` would fall back to any ruff on PATH.
           if ! uv run "${args[@]}" python -c 'import importlib.metadata as m; print("ruff", m.version("ruff"))'; then
             echo "::error::lint: true, but the project's environment has no ruff. Add it to the extra named in extras."
             exit 1
@@ -380,10 +324,8 @@ jobs:
           fi
           exit "$status"
 
-      # always(), because a failing suite is exactly when the reader wants to
-      # know what the tests did reach. Guarded on the data file because a run
-      # that died during collection never wrote one, and `coverage report`
-      # would then fail the job over a report about nothing.
+      # always(): a failing suite is when the reader most wants coverage. A run that died during
+      # collection wrote no data file.
       - name: Report coverage
         if: ${{ always() && inputs.coverage != '' }}
         working-directory: ${{ inputs.working-directory }}
@@ -392,8 +334,6 @@ jobs:
             echo "No coverage data was written — skipping the report." >&2
             exit 0
           fi
-          # --format=markdown renders the same table as the terminal report,
-          # which is what makes it usable in both a job summary and a comment.
           uv run --with pytest-cov coverage report --format=markdown > coverage.md
           {
             echo "## Coverage"
@@ -401,9 +341,7 @@ jobs:
             cat coverage.md
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # A floor on the total, checked on every event after a passing suite, so
-      # main is held to it as well as pull requests. coverage's own
-      # --fail-under does the arithmetic, the same rounding the report shows.
+      # On every event after a passing suite, so main is held to it too.
       - name: Coverage floor
         if: ${{ !cancelled() && steps.suite.outcome == 'success' && inputs.coverage-min != '' }}
         working-directory: ${{ inputs.working-directory }}
@@ -423,9 +361,7 @@ jobs:
           for extra in $EXTRAS; do
             args+=(--extra "$extra")
           done
-          # --format=total prints the rounded total and, with --fail-under,
-          # exits 2 for a total under the floor. Any other failure is reported
-          # as itself, never as a coverage result.
+          # Exits 2 under the floor; any other failure is reported as itself.
           status=0
           total="$(uv run "${args[@]}" coverage report --format=total --fail-under="$COVERAGE_MIN")" || status=$?
           # Under the floor, coverage adds its own "Coverage failure" line.
@@ -439,20 +375,8 @@ jobs:
           fi
           echo "Total coverage ${total}% meets the ${COVERAGE_MIN}% floor."
 
-      # Gates on the pull request's own lines, the complement of the total
-      # floor above: the floor stops a package slipping, and this holds each
-      # change to its own tests even where the total has room to spare. On the
-      # diff, the cheapest way to pass is usually to test the code just
-      # written. Only after a passing suite: a
-      # failed test leaves coverage that measures nothing.
-      #
-      # Compared with HEAD^1, the merge commit's base-branch parent (checked
-      # out at depth 2 above). diff-cover runs as a uv tool, outside the project
-      # environment it never imports, and is pinned, unlike the pytest-cov
-      # overlay, because its arithmetic decides a required check. A regex
-      # manager in renovate.json keeps the pin current. Its report is
-      # appended to coverage.md, so the job summary and the PR comment (the
-      # next step) show which changed lines no test runs.
+      # Gates the PR's own lines: the total floor stops slipping, this holds each change to its tests.
+      # diff-cover is pinned, unlike the pytest-cov overlay, because its arithmetic decides a required check.
       - name: Diff coverage
         if: ${{ !cancelled() && steps.suite.outcome == 'success' && inputs.diff-coverage != '' && github.event_name == 'pull_request' }}
         working-directory: ${{ inputs.working-directory }}
@@ -479,10 +403,7 @@ jobs:
           fi
           exit "$status"
 
-      # A single comment kept up to date, rather than one per push: a PR with
-      # twenty commits should carry one coverage table, not twenty. Matched on
-      # an HTML marker, which survives the body being edited and is invisible in
-      # the rendered comment.
+      # One comment kept up to date, found by an HTML marker.
       - name: Comment coverage on the pull request
         if: ${{ always() && inputs.coverage != '' && inputs['coverage-pr-comment'] && github.event_name == 'pull_request' }}
         working-directory: ${{ inputs.working-directory }}
@@ -497,10 +418,7 @@ jobs:
           cat coverage.md >> comment.md
           existing=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
             --jq "map(select(.body | startswith(\"$marker\")))[0].id // empty")
-          # Never fatal. The token is read-only on a fork's pull request and on
-          # any caller that did not grant pull-requests: write, and a suite that
-          # passed must not be reported as failed because a comment did not
-          # post. The warning is the signal that the permission is missing.
+          # Never fatal: a read-only token must not fail a suite that passed.
           if [ -n "$existing" ]; then
             gh api -X PATCH "repos/$REPO/issues/comments/$existing" -F body=@comment.md >/dev/null \
               || echo "::warning::Could not update the coverage comment (needs pull-requests: write on the caller)."

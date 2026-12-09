@@ -1,10 +1,4 @@
-# Internal: this repo's own use of the reusable pre-commit.yml, go.yml,
-# node.yml, dotnet.yml and terraform.yml workflows. Not part of the public
-# API — other repos should call them directly.
-#
-# Every job here is a required check (github-repos), so a change, Renovate's
-# included, that breaks a reusable workflow can't merge. Renaming a job id
-# renames its check: change github-repos in step.
+# Internal. Every job here is a required check in github-repos: renaming a job renames its check.
 name: CI
 
 on:
@@ -20,11 +14,7 @@ jobs:
   pre-commit:
     uses: ./.github/workflows/pre-commit.yml
 
-  # A self-test of go.yml against the sample module in tests/go, so a change
-  # to go.yml runs before any caller's pin moves. Every gate is on except the
-  # PR comment, which would need pull-requests: write on this repo. The
-  # diff-coverage path mapping only meets real lines on a PR that changes
-  # tests/go/calc; touch it there when changing how coverage is converted.
+  # Touch tests/go/calc on a PR that changes coverage conversion, so diff-coverage meets real lines.
   go:
     uses: ./.github/workflows/go.yml
     with:
@@ -33,9 +23,7 @@ jobs:
       coverage-min: "90"
       diff-coverage: "90"
 
-  # The same self-test for node.yml, against the sample package in
-  # tests/node: every gate on but the PR comment. Touch tests/node/src on a PR
-  # that changes how coverage is read, so diff-coverage meets real lines.
+  # Touch tests/node/src on a PR that changes how coverage is read.
   node:
     uses: ./.github/workflows/node.yml
     with:
@@ -44,10 +32,7 @@ jobs:
       coverage-min: "90"
       diff-coverage: "90"
 
-  # The same self-test for dotnet.yml, against the sample solution in
-  # tests/dotnet, with every gate on but the PR comment. Touch
-  # tests/dotnet/src/Calc when changing how coverage is merged or diffed, so
-  # the diff-coverage gate meets real lines.
+  # Touch tests/dotnet/src/Calc when changing how coverage is merged or diffed.
   dotnet:
     uses: ./.github/workflows/dotnet.yml
     with:
@@ -56,11 +41,7 @@ jobs:
       coverage-min: "90"
       diff-coverage: "90"
 
-  # The same self-test for terraform.yml, against the sample module in
-  # tests/terraform: init, validate and a plan-only terraform test, with only
-  # the built-in provider, so it needs no credentials. filter-paths: false,
-  # because the module isn't under terraform/ and the filter would skip it.
-  # terraform-deploy.yml isn't self-tested: it needs Azure OIDC.
+  # filter-paths: false, because the module isn't under terraform/.
   terraform:
     permissions:
       contents: read

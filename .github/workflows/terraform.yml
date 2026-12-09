@@ -1,15 +1,7 @@
 name: Terraform
 
-# Credential-free Terraform CI: proves every root module in the calling repo
-# initialises, validates, and (optionally) passes its `terraform test` suite.
-#
-# There is deliberately no plan or apply job. Plans need Azure credentials and
-# only succeed once a configuration's dependencies already exist — components
-# and root modules resolve each other with data sources, so a plan against a
-# not-yet-applied dependency fails at plan time and reports a CI failure for
-# something that is not a defect. Applies are run by hand against remote state.
-# Restore a plan job here only alongside an identity that actually holds read
-# across the target subscription.
+# Credential-free Terraform CI: init, validate and optionally `terraform test`. No plan: one
+# needs credentials and fails against a dependency not yet applied (terraform-deploy.yml plans).
 
 on:
   workflow_call:
@@ -49,12 +41,7 @@ on:
         value: ${{ jobs.changes.outputs.terraform }}
 
 jobs:
-  # Path filtering lives here rather than on the caller's workflow trigger so
-  # the workflow always runs and the gate job below always reports. A workflow
-  # skipped by a top-level paths filter leaves its required check pending
-  # forever and blocks the merge. With filter-paths: false the filter step is
-  # skipped: the job still succeeds, so validate and test never wait on a
-  # filter that a push event (no checkout here) couldn't run anyway.
+  # Path filtering lives here, not on the caller's trigger, so the gate job always reports.
   changes:
     name: Detect changes
     runs-on: ${{ inputs.runs-on }}
@@ -84,8 +71,7 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 20
     strategy:
-      # Off so each directory reports independently rather than the first
-      # failure masking the rest.
+      # So the first failure doesn't mask the rest.
       fail-fast: false
       matrix:
         directory: ${{ fromJSON(inputs.directories) }}
@@ -98,12 +84,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # A repo with a mise.toml at its root gets every tool from it, at the
-      # versions (and, with a mise.lock, the checksums) it pins; the setup
-      # steps below are only for repos that have not moved yet. See
-      # "Toolchain from mise" in the README. mise starts from the module's
-      # directory, as go.yml does, so a module can pin a tool beside it and
-      # still inherit the root's.
+      # The setup steps below are only for repos without a root mise.toml yet.
       - name: Detect mise.toml
         id: mise
         run: |
@@ -123,9 +104,7 @@ jobs:
       - name: Resolve Terraform version
         id: tfversion
         if: steps.mise.outputs.enabled != 'true'
-        # The directory reaches the script as an environment variable, never
-        # interpolated into it: `${{ }}` in `run:` is pasted in as shell text,
-        # so a crafted value would execute.
+        # Through the environment: `${{ }}` in `run:` is pasted in as shell text.
         env:
           DIRECTORY: ${{ matrix.directory }}
         run: |
@@ -146,10 +125,7 @@ jobs:
           terraform_version: ${{ steps.tfversion.outputs.version }}
           terraform_wrapper: false
 
-      # -backend=false is what keeps this credential-free: it initialises
-      # modules and providers without touching the configured backend, so a
-      # repo whose backend.tf points at a real remote state account still
-      # validates on a fork or a fresh clone with no Azure auth at all.
+      # -backend=false keeps this credential-free.
       - name: Check Terraform comes from mise
         if: steps.mise.outputs.enabled == 'true'
         run: |
@@ -165,9 +141,7 @@ jobs:
       - name: Terraform validate
         run: terraform validate -no-color
 
-  # Skipped unless the caller passes directories. The `if` guard matters: an
-  # empty matrix vector is a workflow error, so the job must not be created at
-  # all when test-directories is the default "[]".
+  # An empty matrix is a workflow error, so the job must not exist when test-directories is "[]".
   test:
     name: Test (${{ matrix.directory }})
     needs: changes
@@ -187,12 +161,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # A repo with a mise.toml at its root gets every tool from it, at the
-      # versions (and, with a mise.lock, the checksums) it pins; the setup
-      # steps below are only for repos that have not moved yet. See
-      # "Toolchain from mise" in the README. mise starts from the module's
-      # directory, as go.yml does, so a module can pin a tool beside it and
-      # still inherit the root's.
+      # The setup steps below are only for repos without a root mise.toml yet.
       - name: Detect mise.toml
         id: mise
         run: |
@@ -212,9 +181,7 @@ jobs:
       - name: Resolve Terraform version
         id: tfversion
         if: steps.mise.outputs.enabled != 'true'
-        # The directory reaches the script as an environment variable, never
-        # interpolated into it: `${{ }}` in `run:` is pasted in as shell text,
-        # so a crafted value would execute.
+        # Through the environment: `${{ }}` in `run:` is pasted in as shell text.
         env:
           DIRECTORY: ${{ matrix.directory }}
         run: |
@@ -250,11 +217,7 @@ jobs:
       - name: Terraform test
         run: terraform test -no-color
 
-  # Single always-reporting job for the caller to mark as its required status
-  # check. Fails only if validate or test actually failed — skipped (the PR
-  # touches no Terraform) counts as success, so non-Terraform PRs are not
-  # blocked; a cancelled job, or a failed change detection, fails it. The check context the caller must require is
-  # "<caller job id> / Terraform".
+  # The required check, "<caller job id> / Terraform". Skipped counts as success; cancelled fails.
   terraform:
     name: Terraform
     needs: [changes, validate, test]
@@ -262,9 +225,7 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 5
     steps:
-      # Skipped is success only when the path filter itself ran: a failed
-      # changes job skips validate and test too, and that must not pass. A
-      # cancelled leg (timeout, lost runner) validated nothing, so it fails.
+      # Skipped passes only when the path filter itself ran.
       - name: Verify Terraform jobs
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}

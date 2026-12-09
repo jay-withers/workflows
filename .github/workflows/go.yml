@@ -1,27 +1,7 @@
 name: Go
 
-# Reusable Go CI: run a module's test suite.
-#
-# The Go counterpart of python.yml, and shaped like it on purpose so a Go repo
-# carries the same required check (`<caller job> / Test`, so `test / Test`)
-# and the same gates. It formats and lints as well as testing (`format`:
-# gofmt; `lint`: golangci-lint, pinned in the caller's mise.toml like Go), so
-# a Go repo's `test / Test` alone says the code is tidy and works. A repo can
-# still run the same tools from pre-commit for fast local feedback.
-#
-# Go comes from the caller's mise.toml and nowhere else. A setup-go fallback
-# would mean two places pin the version and they would drift; mise is already
-# how every repo here pins its tools, locally and in CI.
-#
-# Like python.yml, deliberately no internal path filter: a Go suite is seconds
-# of runner time, and always running means the required check always reports.
-#
-# Every gate runs inside the one job, so turning one on adds no new required
-# check: `vet` (go vet, the type checker's counterpart of mypy for what the
-# compiler allows but is almost always a bug), `format` and `lint`, `tidy`
-# (go.mod and go.sum agree with the code, the counterpart of `uv --locked`),
-# `coverage-min` (a floor on the module's total) and `diff-coverage` (a floor
-# on how much of the code a pull request changes is run by a test).
+# Reusable Go CI, shaped like python.yml so the required check is `test / Test`. Go and
+# golangci-lint come from mise.toml only: a setup-go fallback would be a second pin that drifts.
 on:
   workflow_call:
     inputs:
@@ -101,11 +81,7 @@ jobs:
     name: Test
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 30
-    # No `permissions` block, for the same reason as python.yml: a pinned
-    # `contents: read` here would make coverage-pr-comment's
-    # `pull-requests: write` unobtainable whatever the caller grants.
     steps:
-      # First, so a misconfigured caller hears in seconds.
       - name: Check inputs
         env:
           COVERAGE: ${{ inputs.coverage }}
@@ -130,17 +106,13 @@ jobs:
             exit 1
           fi
 
-      # Depth 2 on a pull request: the merge commit's first parent is the base
-      # branch as merged against, which diff-coverage diffs against.
+      # Depth 2: the merge commit's first parent is the base diff-coverage diffs against.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
-      # Run from the module's directory: mise reads every config from there up
-      # to the repository root (mise.toml, .mise.toml, .config/mise.toml...),
-      # so a module in a subdirectory can pin its Go beside it and still
-      # inherit the root's tools.
+      # From the module's directory, so a module in a subdirectory can pin its own Go.
       - name: Setup mise
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
@@ -149,10 +121,7 @@ jobs:
       - name: Check Go comes from mise
         id: go
         working-directory: ${{ inputs.working-directory }}
-        # `mise which`, not `command -v`: a runner image (or a self-hosted
-        # runner) with a Go of its own would otherwise pass this check and run
-        # the suite on a version nothing pinned. mise's Go then goes first on
-        # PATH, so it is the one every later step runs.
+        # `mise which`, not `command -v`: a runner with a Go of its own would pass on an unpinned version.
         env:
           LINT: ${{ inputs.lint }}
         run: |
@@ -160,14 +129,10 @@ jobs:
             echo "::error::No mise config from ${PWD#"$GITHUB_WORKSPACE"/} up to the repository root pins go. Add it, e.g. \`mise use go@<version>\`."
             exit 1
           fi
-          # First on PATH for every later step, ahead of any Go the image has.
           bindir="$(dirname "$go")"
           echo "$bindir" >> "$GITHUB_PATH"
           PATH="$bindir:$PATH"
-          # GOTOOLCHAIN=local: Go's default (auto) quietly downloads and runs a
-          # newer toolchain whenever go.mod's go or toolchain line asks for one,
-          # which would make mise's pin decorative. Local makes that mismatch
-          # an error naming both versions instead.
+          # Go's default (auto) quietly runs a newer toolchain go.mod asks for, making mise's pin decorative.
           echo "GOTOOLCHAIN=local" >> "$GITHUB_ENV"
           GOTOOLCHAIN=local go version
           if [ "$LINT" = "true" ]; then
@@ -175,12 +140,10 @@ jobs:
               echo "::error::lint is on, and no mise config from ${PWD#"$GITHUB_WORKSPACE"/} up to the repository root pins golangci-lint. Add it (\`mise use golangci-lint@<version>\`), or set lint: false."
               exit 1
             fi
-            # First on PATH too, ahead of any golangci-lint the image has.
             dirname "$lint" >> "$GITHUB_PATH"
             "$lint" version
           fi
-          # Set rather than guessed: golangci-lint otherwise follows
-          # XDG_CACHE_HOME, and the cache step must save where it writes.
+          # Otherwise golangci-lint follows XDG_CACHE_HOME, and the cache must save where it writes.
           lintcache="$HOME/.cache/golangci-lint"
           echo "GOLANGCI_LINT_CACHE=$lintcache" >> "$GITHUB_ENV"
           {
@@ -190,13 +153,7 @@ jobs:
             echo "lintcache=$lintcache"
           } >> "$GITHUB_OUTPUT"
 
-      # Keyed on the Go version and go.sum, plus the run id: actions/cache
-      # never re-saves a key it hit, so without a per-run suffix the build
-      # cache would freeze at its first save. Restores fall back to the newest
-      # cache for the same Go and go.sum, then for the same Go. Go invalidates
-      # build-cache entries by content, so a stale one costs a rebuild, never a
-      # wrong result. go.mod's hash is in the key, and go.mod names the module,
-      # so two modules in one repo never share one.
+      # The run id suffix: actions/cache never re-saves a key it hit. Go's cache is content-checked.
       - name: Cache Go modules and build
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -209,8 +166,6 @@ jobs:
             go-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}-${{ hashFiles(format('{0}/go.sum', inputs.working-directory)) }}-${{ hashFiles(format('{0}/go.mod', inputs.working-directory)) }}-
             go-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.version }}-
 
-      # go mod verify checks the module cache against go.sum, so a tampered
-      # download fails here rather than building.
       - name: Verify modules
         working-directory: ${{ inputs.working-directory }}
         env:
@@ -227,8 +182,7 @@ jobs:
         id: suite
         working-directory: ${{ inputs.working-directory }}
         env:
-          # Through the environment rather than interpolated into the script:
-          # an input expanded directly into `run` is executed by the shell.
+          # An input expanded directly into `run` would be executed by the shell.
           PACKAGES: ${{ inputs.packages }}
           RACE: ${{ inputs.race }}
           COVERAGE: ${{ inputs.coverage }}
@@ -245,8 +199,6 @@ jobs:
           fi
           go test "${args[@]}" "${packages[@]}"
 
-      # Runs when the suite ran, pass or fail, so one push reports both a
-      # failing test and a vet finding.
       - name: Vet
         if: ${{ !cancelled() && inputs.vet && (steps.suite.outcome == 'success' || steps.suite.outcome == 'failure') }}
         working-directory: ${{ inputs.working-directory }}
@@ -256,9 +208,7 @@ jobs:
           read -ra packages <<< "$PACKAGES"
           go vet "${packages[@]}"
 
-      # gofmt over the tracked files, not the directory: a generated or
-      # ignored file the repo never commits is not the author's to format.
-      # Same `if` as Vet, so one push reports every finding.
+      # Tracked files only: an ignored or generated file isn't the author's to format.
       - name: Format
         if: ${{ !cancelled() && inputs.format && (steps.suite.outcome == 'success' || steps.suite.outcome == 'failure') }}
         working-directory: ${{ inputs.working-directory }}
@@ -285,10 +235,7 @@ jobs:
           read -ra packages <<< "$PACKAGES"
           golangci-lint run "${packages[@]}"
 
-      # Whenever the suite ran, pass or fail, because a failing suite is
-      # exactly when the reader wants to know what the tests reached. Not
-      # after a setup failure, whose cause it would only bury. Guarded on the
-      # profile, which a run that failed to compile never wrote.
+      # Whenever the suite ran, pass or fail; a run that failed to compile wrote no profile.
       - name: Report coverage
         if: ${{ !cancelled() && inputs.coverage && (steps.suite.outcome == 'success' || steps.suite.outcome == 'failure') }}
         working-directory: ${{ inputs.working-directory }}
@@ -312,9 +259,7 @@ jobs:
           } > coverage.md
           { echo "## Coverage"; echo; cat coverage.md; } >> "$GITHUB_STEP_SUMMARY"
 
-      # A floor on the total, checked on every event after a passing suite, so
-      # main is held to it as well as pull requests. A failing suite already
-      # fails the job, and its coverage measures nothing.
+      # On every event after a passing suite, so main is held to it too.
       - name: Coverage floor
         if: ${{ !cancelled() && steps.suite.outcome == 'success' && inputs.coverage-min != '' }}
         working-directory: ${{ inputs.working-directory }}
@@ -332,19 +277,11 @@ jobs:
           fi
           echo "Total coverage ${total}% meets the ${COVERAGE_MIN}% floor."
 
-      # diff-cover reads Cobertura XML; gocover-cobertura converts Go's
-      # profile into it, with file paths relative to the module directory and
-      # the module directory as the source root, which diff-cover joins to
-      # match the paths in `git diff` from the repository root. Both tools are
-      # pinned, because their arithmetic decides a required check, and
-      # renovate.json's regex managers keep the pins current. diff-cover is the
-      # same tool and version as python.yml's, run the same way.
+      # Both pinned, because their arithmetic decides a required check.
       - name: Setup uv
         if: ${{ !cancelled() && steps.suite.outcome == 'success' && inputs.diff-coverage != '' && github.event_name == 'pull_request' }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      # Compared with HEAD^1, the merge commit's base-branch parent. Only after
-      # a passing suite: a failed test leaves coverage that measures nothing.
       - name: Diff coverage
         if: ${{ !cancelled() && steps.suite.outcome == 'success' && inputs.diff-coverage != '' && github.event_name == 'pull_request' }}
         working-directory: ${{ inputs.working-directory }}
@@ -367,9 +304,7 @@ jobs:
           fi
           exit "$status"
 
-      # One comment kept up to date, matched on an HTML marker, exactly as
-      # python.yml does. A caller using both workflows in one repo gets one
-      # comment from each, so the markers differ.
+      # A distinct marker, so a repo using several of these workflows gets one comment from each.
       - name: Comment coverage on the pull request
         if: ${{ always() && inputs.coverage && inputs['coverage-pr-comment'] && github.event_name == 'pull_request' }}
         working-directory: ${{ inputs.working-directory }}
@@ -384,8 +319,7 @@ jobs:
           cat coverage.md >> comment.md
           existing=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
             --jq "map(select(.body | startswith(\"$marker\")))[0].id // empty")
-          # Never fatal: a read-only token (a fork, or a caller that did not
-          # grant pull-requests: write) must not fail a suite that passed.
+          # Never fatal: a read-only token must not fail a suite that passed.
           if [ -n "$existing" ]; then
             gh api -X PATCH "repos/$REPO/issues/comments/$existing" -F body=@comment.md >/dev/null \
               || echo "::warning::Could not update the coverage comment (needs pull-requests: write on the caller)."

@@ -1,64 +1,15 @@
 name: Container Apps deploy
 
-# Rolls a published image tag onto a repo's Azure Container Apps workloads by
-# running the caller's own `make deploy IMAGE_TAG=<version>`, authenticated to
-# Azure with GitHub OIDC.
+# Rolls a published tag onto a repo's Container Apps by running the caller's own
+# `make deploy IMAGE_TAG=<version>`, so the deploy has one source of truth and local
+# runs can't drift from CI. With a `smoke` target the deploy is proven, and a failure
+# rolls back to `make deployed-tag`'s answer: apps scale to zero, so Azure accepting
+# the image proves nothing.
 #
-# The make target, not this workflow, knows what to deploy. Every consumer's
-# `make deploy` differs: which apps and jobs take the image, which env vars
-# ride along (IMAGE_TAG, container URLs read from `terraform output`), and the
-# guard against moving tags. Re-implementing that here would make two sources
-# of truth for one deploy, and the local `make deploy` would drift from CI.
-# So this workflow only supplies what the target needs to run unattended: the
-# code at the released tag, Terraform (for `terraform output` against real
-# state), and an `az` login.
-#
-# Like terraform-deploy.yml, each job that touches Azure runs in the GitHub
-# environment named by `environment`, reads AZURE_CLIENT_ID / AZURE_TENANT_ID /
-# AZURE_SUBSCRIPTION_ID from its variables, and so authenticates with the
-# `<repo prefix>:environment:<environment>` subject.
-#
-# A green `make deploy` only means Azure accepted the new image. The apps scale
-# to zero, so a new revision can go live without a container ever starting.
-# So when the caller's Makefile has a smoke target, the deploy is proven
-# instead: `make deployed-tag` records what is live first, `make smoke` checks
-# the new version is the one serving (or, for a job, the one configured), and
-# a failed deploy or smoke test rolls back to the recorded tag, failing the
-# run anyway. Like the deploy itself, what "healthy" means stays in the
-# caller's Makefile. A repo without the target deploys exactly as before. The
-# check itself is this repo's scripts/smoke.sh (v1.30.0+), which each caller's
-# `make smoke` fetches at the commit it pins this workflow to, rather than a
-# copy in every repo. `browser-check: true` adds its Chromium load of each
-# app's home page.
-#
-# Each of those is its own job (v1.42.0+), so the run's graph shows where a
-# deploy stopped: Deploy, Test (the smoke test), Rollback (skipped unless the
-# deploy or test failed and there is a version to return to) and Report
-# (the issues and the deploy event). They live in
-# container-apps-deploy-stages.yml, called by the `deploy` job below under
-# the deploy lock, because a lock on each job would let another release's
-# deploy in between them. That file's header says more. To redeploy after a
-# failure, run the caller by hand with the tag: "Re-run failed jobs" never
-# re-runs the Deploy stage, so it can't land the release.
-#
-# Every run, whatever its outcome, then writes one row to the platform's
-# `Deployments_CL` table (azure-container-apps) through the Logs Ingestion API,
-# once the environment carries EVENTS_INGESTION_ENDPOINT and
-# EVENTS_DCR_IMMUTABLE_ID (set by github-repos, alongside the Monitoring
-# Metrics Publisher grant that lets this identity send). Until then the step
-# is skipped with a notice. The Environments page needs nothing extra: the
-# Deploy job records a deployment there by running in the environment, and the
-# other stages use it with `deployment: false`, so a run records one.
-#
-# Only Renovate's merges deploy themselves. A release whose commit a person
-# merged is held: the `gate` job opens a `deploy-pending` issue instead, and
-# running the caller by hand (cd-publish's workflow_dispatch) with that tag
-# deploys it and closes the issue. Renovate's updates are low-risk and
-# frequent, so they don't wait; a person's change goes live when they choose.
-# A Renovate release on top of a held one moves the hold to itself, so the
-# issue can end up naming a tag the person never chose; deploying their own,
-# earlier tag still closes it when everything after that tag is Renovate's
-# with no major update. `deploy-on-merge: all` turns the hold off.
+# Only Renovate's merges deploy themselves; a person's release opens a `deploy-pending`
+# issue and goes live when they run the caller by hand. `deploy-on-merge: all` turns
+# the hold off. To redeploy after a failure, run the caller with the tag: "Re-run
+# failed jobs" never re-runs the Deploy stage.
 
 on:
   workflow_call:
@@ -159,18 +110,10 @@ on:
         default: ubuntu-latest
 
 jobs:
-  # Decides whether this run deploys. A run started by hand, or re-run, is
-  # someone choosing to deploy, so it always does. A merge deploys only when
-  # Renovate authored the released commit, its lock files carry no major
-  # update, and nothing is already held: a release carries every commit before
-  # it, so a release on top of a held one would ship the held change too, and
-  # is held with it. A hold opens
-  # (or moves to the newer tag) one `deploy-pending` issue per environment and
-  # app. It fails the run if it can't, since a hold nobody hears about would
-  # never deploy. A run by hand that deploys the held tag, or one containing
-  # it, resolves the issue; so does one behind it when only Renovate's
-  # non-major updates lie between the two, since those would have deployed
-  # themselves. Needs `issues: write` and `contents: read`.
+  # A merge deploys only when Renovate authored the release, its lock files carry no
+  # major, and nothing is held: a release carries every commit before it, so one on top
+  # of a held release is held with it. Failing to open the issue fails the run, since a
+  # hold nobody hears about would never deploy.
   gate:
     name: Gate (${{ inputs.environment }})
     runs-on: ${{ inputs.runs-on }}
@@ -196,8 +139,7 @@ jobs:
             exit 1
           fi
 
-          # No tag name holds whitespace or a control character, and a
-          # newline would let the version add lines to a step's outputs.
+          # A newline would let the version add lines to a step's outputs.
           case "$INPUT_VERSION" in
             *[[:space:][:cntrl:]]*)
               echo "::error::inputs.version must not contain whitespace or control characters."
@@ -205,7 +147,6 @@ jobs:
               ;;
           esac
 
-          # Only allow deploying explicit tags (refs/tags/*) or release-like tags (vX.Y.Z...).
           case "$INPUT_VERSION" in
             refs/tags/*) ;;
             v[0-9]*)
@@ -220,17 +161,9 @@ jobs:
               ;;
           esac
 
-      # The open `deploy-pending` issue for this environment and app, if any,
-      # and the tag it holds. The issue body is editable, so `held` is the
-      # tag as written (one printable word, kept for comparing with the
-      # version, which may be any refs/tags/ name) and `held-tag` is that tag
-      # only if it looks like a release tag (vX.Y.Z), the one form that may
-      # go into an API path or the closing comment.
-      #
-      # On a merge, a failed lookup fails the gate: a Renovate release must
-      # not deploy past a hold it couldn't see. On a run by hand it warns and
-      # the deploy goes on, resolving nothing. A re-run counts as by hand, so
-      # the error says not to re-run.
+      # `held` is the tag as written in the editable body; `held-tag` is it only if it is a
+      # release tag, the one form safe in an API path. On a merge a failed lookup fails the
+      # gate: a Renovate release must not deploy past a hold it couldn't see.
       - name: Find the held release
         id: pending
         env:
@@ -268,34 +201,16 @@ jobs:
             echo "held-tag=$tag"
           } >> "$GITHUB_OUTPUT"
 
-      # Renovate auto-merges majors, and most Python majors don't even arrive
-      # as one: pyproject sets only lower bounds (pydantic>=2.9), so a new
-      # major lands inside a "Lock file maintenance" PR that Renovate never
-      # calls major. So the lock files decide: a package in any tracked
-      # uv.lock whose major version (minor, below 1.0) rose since the
-      # previous release holds the deploy, Renovate's or not. Tests and the
-      # smoke test still run; this only means a person picks the moment.
-      #
-      # A merge's gate compares this release with the previous one. A run by
-      # hand deploys regardless, but when it deploys a tag behind the held
-      # one, the gate asks whether what lies between them carries a major
-      # (if not, and it is all Renovate's, the deploy resolves the issue).
-      # The same lock-file check over that range answers it, rather than a
-      # note the hold leaves in the issue: each hold rewrites the issue for
-      # its own release only, so a note would forget an earlier Renovate
-      # release's major, and would say nothing about a tag older than the
-      # first hold. It reads the lock files through the API rather than
-      # checking the release out, so no code from the repo ever lands on
-      # this runner.
+      # pyproject sets only lower bounds, so a new major arrives inside "Lock file maintenance"
+      # and Renovate never calls it major: the uv.lock files decide. Read through the API, so no
+      # code from the repo lands on this runner.
       - name: Find major updates
         id: majors
         if: >-
           (github.event_name == 'push' && github.run_attempt == 1)
           || ((github.event_name == 'workflow_dispatch' || github.run_attempt != 1)
               && steps.pending.outputs.held-tag != '')
-        # On a run by hand this only decides whether the issue closes, so an
-        # error there leaves the issue open (no `range` output for the gate)
-        # rather than stopping a deploy someone asked for.
+        # On a run by hand this only decides whether the issue closes.
         continue-on-error: ${{ github.event_name == 'workflow_dispatch' || github.run_attempt != 1 }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -307,19 +222,14 @@ jobs:
         run: |
           version="${INPUT_VERSION#refs/tags/}"
           if [ "$EVENT" = "workflow_dispatch" ] || [ "$ATTEMPT" -gt 1 ]; then
-            # From the tag being deployed to the held one. Whether the held
-            # one is really ahead is the compare's call, in the gate: version
-            # order can't say (sort -V puts v1.2.3-rc.1 after v1.2.3), and the
-            # gate uses this result only for exactly this range.
+            # Whether held is really ahead is the compare's call: sort -V puts v1.2.3-rc.1 after v1.2.3.
             if [ "$HELD" = "$version" ]; then
               echo "Deploying the held \`$HELD\`, so nothing to compare."
               exit 0
             fi
             base="$version" head="$HELD"
           else
-            # Any API error fails the step rather than skipping the check: a
-            # check that silently passed would deploy what it exists to hold.
-            # The release before this one, as release.yml tags them (vX.Y.Z).
+            # Any API error fails the step: a check that silently passed would deploy what it exists to hold.
             tags="$(gh api "repos/$REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref | ltrimstr("refs/tags/")')"
             prev="$(printf '%s\n%s\n' "$tags" "$version" | sort -uV | grep -B1 -Fx "$version" | grep -vFx "$version" || true)"
             if [ -z "$prev" ]; then
@@ -375,8 +285,7 @@ jobs:
                   if key(after[name]) > key(before[name]):
                       print(f"- `{name}` {before[name]} → {after[name]} (`{path}`)")
           ' "$locks/$base" "$locks/$head" > "$RUNNER_TEMP/majors.md"
-          # Which range was checked, so the gate never takes "no majors" from
-          # a run that compared something else or nothing.
+          # So the gate never takes "no majors" from a run that compared something else.
           echo "range=$base...$head" >> "$GITHUB_OUTPUT"
           if [ -s "$RUNNER_TEMP/majors.md" ]; then
             echo "found=true" >> "$GITHUB_OUTPUT"
@@ -415,23 +324,9 @@ jobs:
 
           if [ "$EVENT" = "workflow_dispatch" ] || [ "$ATTEMPT" -gt 1 ]; then
             echo "deploy=true" >> "$GITHUB_OUTPUT"
-            # Deploying the held tag, or a later one that contains it (or
-            # another tag on the same commit), resolves the issue once it succeeds. A release only moves the
-            # hold when it publishes, so a release that skipped publishing
-            # (nothing in the image changed) leaves the issue naming an older
-            # tag than the newest one, which is the one people deploy.
-            #
-            # So does an earlier tag when everything after it up to the held
-            # one is Renovate's, with no major: a person's release held, then
-            # a Renovate release on top moved the hold to itself, and the
-            # person deployed their own. What's left would have deployed
-            # itself, and with the issue closed, the next Renovate release
-            # that publishes without a major takes it live. Anything else (a
-            # person's commit, a major, a diverged or unreadable compare)
-            # leaves the issue open.
-            #
-            # The issue to close, the tag it held when checked (the close
-            # makes sure it still does) and what the closing comment adds.
+            # Deploying the held tag, or one containing it, resolves the issue. So does an earlier tag
+            # when everything after it up to the held one is Renovate's with no major: that would have
+            # deployed itself. Anything else leaves the issue open.
             resolve() {
               printf 'resolves=%s\nheld=%s\nnote=%s\n' "$number" "$held" "$1" >> "$GITHUB_OUTPUT"
             }
@@ -439,23 +334,17 @@ jobs:
               if [ "$held" = "$version" ]; then
                 resolve ""
               elif [ -n "$HELD_TAG" ]; then
-                # Only a release-like held tag (HELD_TAG, then the same as
-                # held) goes into the compare and the notes.
+                # Only a release-like held tag goes into the compare and the notes.
                 range="$RUNNER_TEMP/range.json"
                 gh api "repos/$REPOSITORY/compare/$version...$held" > "$range" 2>/dev/null || echo '{}' > "$range"
                 status="$(jq -r '.status // ""' "$range" 2>/dev/null)" || status=""
                 case "$status" in
                   behind|identical)
-                    # version is held plus more commits, or the same commit
-                    # under another tag: either way the held code goes live.
                     resolve "\`$version\` contains the held \`$held\`."
                     echo "\`$version\` contains the held \`$held\`, so deploying it resolves #$number." >> "$GITHUB_STEP_SUMMARY"
                     ;;
                   ahead)
-                    # held is version plus more commits. All of them must be
-                    # listed (the API lists at most 250) and Renovate's. It
-                    # counts the others rather than listing them, so a commit
-                    # with no author counts against, and any jq error too.
+                    # The API lists at most 250 commits; a commit with no author, or a jq error, counts against.
                     others="$(jq -r 'if .total_commits == (.commits | length)
                       then [.commits[] | select((.commit.author.name // "") | startswith("renovate") | not)] | length
                       else "unlisted" end' "$range" 2>/dev/null)" || others="unreadable"
@@ -527,23 +416,10 @@ jobs:
           fi
           echo "Held \`$version\` for a manual deploy. $reason Run **$WORKFLOW** with it to deploy." >> "$GITHUB_STEP_SUMMARY"
 
-  # The Deploy, Test (smoke), Rollback and Report stages, as separate jobs in
-  # container-apps-deploy-stages.yml (v1.42.0+). This job calls that file
-  # rather than holding the jobs itself so that one lock covers all of them:
-  # a job that calls a reusable workflow holds its `concurrency` group until
-  # every job inside has finished, where a group on each stage would let
-  # another release's deploy in between this one's deploy and its smoke test
-  # or rollback. Its header comment says more.
-  #
-  # One deploy at a time per repo and environment. A newer pending deploy
-  # replacing an older one is fine, since it carries a newer release. Never
-  # cancel in progress: a half-finished deploy leaves workloads on different
-  # images. The gate isn't in the group, so a release waiting here has already
-  # been held or let through.
-  #
-  # No permissions block, deliberately: the stages inherit the caller's grant,
-  # which must include `id-token: write` and `contents: read` (and
-  # `issues: write` for the issues).
+  # A job calling a reusable workflow holds its concurrency group until every job inside ends,
+  # so one lock covers deploy, smoke test and rollback. Never cancel in progress: a half-finished
+  # deploy leaves workloads on different images. No permissions block: the stages inherit the
+  # caller's grant.
   deploy:
     name: Deploy
     needs: gate
@@ -551,13 +427,9 @@ jobs:
     concurrency:
       group: container-apps-deploy-${{ github.repository }}-${{ inputs.environment }}
       cancel-in-progress: false
-    # `$/` is this repository at this file's own commit, wherever the caller
-    # lives. actionlint doesn't know it yet (rhysd/actionlint#780), so
-    # .github/actionlint.yaml ignores this one line.
+    # `$/` is this repository at this file's commit; actionlint.yaml ignores this line (rhysd/actionlint#780).
     uses: $/.github/workflows/container-apps-deploy-stages.yml
-    # The stages read no secret today, but a called workflow sees none at all,
-    # its environment's included, without this: kept so they see what the
-    # jobs here did.
+    # A called workflow sees no secrets, its environment's included, without this.
     secrets: inherit
     with:
       version: ${{ inputs.version }}

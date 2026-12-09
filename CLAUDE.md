@@ -50,8 +50,8 @@ scripts/
 stay backward compatible, and gate new behaviour behind an environment
 variable that defaults to today's (as `SMOKE_BROWSER` does).
 
-Each workflow opens with a long header comment explaining *why* it is built
-the way it is. Read it before changing the workflow, and keep it current.
+Each workflow opens with a short header comment on the non-obvious *why*.
+Read it before changing the workflow, and keep it current.
 
 ## How a change reaches callers
 

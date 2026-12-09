@@ -1,7 +1,4 @@
-# actionlint 1.7.12 doesn't know GitHub's `$/` self-reference yet
-# (rhysd/actionlint#780), so it rejects container-apps-deploy.yml's call to
-# its stages. Ignored for that one call only; drop this once actionlint
-# supports `$/`.
+# actionlint doesn't know GitHub's `$/` self-reference yet (rhysd/actionlint#780).
 paths:
   .github/workflows/container-apps-deploy.yml:
     ignore:
