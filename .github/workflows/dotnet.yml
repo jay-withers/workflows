@@ -1,35 +1,9 @@
 name: .NET
 
-# Reusable .NET CI: build and test a solution.
-#
-# The .NET counterpart of python.yml and go.yml, shaped like them on purpose
-# so a .NET repo carries the same required check (`<caller job> / Test`, so
-# `test / Test`) and the same gates. One job builds with warnings as errors
-# (the analyzers and, with EnforceCodeStyleInBuild, code style: the lint),
-# checks `dotnet format` would change nothing (the formatter), runs the suite
-# and measures coverage, so a .NET repo's `test / Test` alone says the code is
-# tidy and works.
-#
-# The SDK comes from the caller's mise.toml and nowhere else, as go.yml does
-# with Go: a setup-dotnet fallback would be a second pin that drifts.
-#
-# Tests run on Microsoft.Testing.Platform (MTP), the runner `dotnet test`
-# uses from the .NET 10 SDK on when global.json opts in. The VSTest mode it
-# replaces is the legacy path: xunit.v3, MSTest and TUnit's current releases
-# are MTP-native, and on SDK 10+ refuse VSTest outright. Supporting both
-# would mean two coverage collectors and two argument shapes for one check,
-# so this workflow supports MTP only and says so at its first step. Coverage
-# comes from Microsoft.Testing.Extensions.CodeCoverage, the platform's own
-# collector, which the caller's test projects reference.
-#
-# Like python.yml and go.yml, deliberately no internal path filter: the
-# required check always reports.
-#
-# Every gate runs inside the one job, so turning one on adds no new required
-# check: `locked` (restore matches the committed packages.lock.json files, the
-# counterpart of `uv --locked` and go.yml's tidy), `warnings-as-errors`,
-# `format`, `coverage-min` (a floor on the total) and `diff-coverage` (a floor
-# on how much of the code a pull request changes is run by a test).
+# Reusable .NET CI, shaped like python.yml and go.yml so the required check is `test / Test`.
+# The SDK comes from mise.toml only: a setup-dotnet fallback would be a second pin that drifts.
+# Microsoft.Testing.Platform only: current test frameworks refuse VSTest on SDK 10+, and two
+# runners would mean two coverage collectors for one check.
 on:
   workflow_call:
     inputs:
@@ -106,18 +80,14 @@ jobs:
     name: Test
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 30
-    # No `permissions` block, for the same reason as python.yml: a pinned
-    # `contents: read` here would make coverage-pr-comment's
-    # `pull-requests: write` unobtainable whatever the caller grants.
+    # No permissions block, as in python.yml.
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       DOTNET_NOLOGO: "1"
       DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
-      # Outside the workspace, so the cache step saves one fixed path and
-      # `git status` in the locked check never sees it.
+      # Outside the workspace, so `git status` in the locked check never sees it.
       NUGET_PACKAGES: ${{ github.workspace }}/../.nuget/packages
     steps:
-      # First, so a misconfigured caller hears in seconds.
       - name: Check inputs
         env:
           COVERAGE: ${{ inputs.coverage }}
@@ -142,16 +112,13 @@ jobs:
             exit 1
           fi
 
-      # Depth 2 on a pull request: the merge commit's first parent is the base
-      # branch as merged against, which diff-coverage diffs against.
+      # Depth 2: the merge commit's first parent is the base diff-coverage diffs against.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
-      # Run from the solution's directory: mise reads every config from there
-      # up to the repository root, so a solution in a subdirectory can pin its
-      # SDK beside it and still inherit the root's tools.
+      # From the solution's directory, so a solution in a subdirectory can pin its own SDK.
       - name: Setup mise
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
@@ -160,18 +127,14 @@ jobs:
       - name: Check the SDK comes from mise and tests run on MTP
         id: dotnet
         working-directory: ${{ inputs.working-directory }}
-        # `mise which`, not `command -v`: the runner image has a .NET SDK of
-        # its own, which would otherwise pass this check and build on a
-        # version nothing pinned.
+        # `mise which`, not `command -v`: the runner image has a .NET SDK of its own.
         run: |
           if ! dotnet="$(mise which dotnet 2>/dev/null)"; then
             echo "::error::No mise config from ${PWD#"$GITHUB_WORKSPACE"/} up to the repository root pins dotnet. Add it, e.g. \`mise use dotnet@<version>\`."
             exit 1
           fi
           bindir="$(dirname "$dotnet")"
-          # First on PATH for every later step, ahead of the image's SDK, and
-          # DOTNET_ROOT with it, so an apphost (the MTP test executables)
-          # finds this runtime rather than the image's.
+          # Ahead of the image's SDK, with DOTNET_ROOT, so MTP's apphosts find this runtime.
           echo "$bindir" >> "$GITHUB_PATH"
           echo "DOTNET_ROOT=$bindir" >> "$GITHUB_ENV"
           PATH="$bindir:$PATH"
@@ -181,9 +144,7 @@ jobs:
             echo "::error::mise pins .NET SDK $version. dotnet.yml needs 10 or later, the first whose \`dotnet test\` runs Microsoft.Testing.Platform."
             exit 1
           fi
-          # global.json is looked up from the working directory upwards, as
-          # the SDK does. Without the opt-in, `dotnet test` falls back to
-          # VSTest, which an MTP test project refuses with a less direct error.
+          # Without global.json's opt-in, `dotnet test` falls back to VSTest.
           dir="$PWD"
           config=""
           while :; do
@@ -201,11 +162,7 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      # Keyed on the SDK and every lock file, plus the run id: actions/cache
-      # never re-saves a key it hit, so without a per-run suffix the cache
-      # would freeze at its first save. Restores fall back to the newest cache
-      # for the same SDK. NuGet checks every package's hash against the lock
-      # file, so a stale entry costs a download, never a wrong result.
+      # The run id suffix: actions/cache never re-saves a key it hit. NuGet checks hashes, so stale is safe.
       - name: Cache NuGet packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -215,9 +172,7 @@ jobs:
             nuget-${{ runner.os }}-${{ runner.arch }}-${{ steps.dotnet.outputs.version }}-${{ hashFiles(format('{0}/**/packages.lock.json', inputs.working-directory)) }}-
             nuget-${{ runner.os }}-${{ runner.arch }}-${{ steps.dotnet.outputs.version }}-
 
-      # --locked-mode fails when a lock file disagrees with the projects, but
-      # quietly restores (and writes one) where a project has none, so the
-      # check after it is what makes a missing or stale lock file an error.
+      # --locked-mode quietly writes a lock file where a project has none, hence the check after it.
       - name: Restore
         working-directory: ${{ inputs.working-directory }}
         env:
@@ -236,9 +191,7 @@ jobs:
             exit 1
           fi
           if [ "$LOCKED" = "true" ]; then
-            # Every tracked project, not just the ones restored: a project
-            # that opts out of RestorePackagesWithLockFile writes no lock
-            # file, which the status check below would never see.
+            # Every tracked project: one opting out of lock files writes none for the check to see.
             missing=()
             while IFS= read -r proj; do
               lock="$(dirname "$proj")/packages.lock.json"
@@ -268,18 +221,12 @@ jobs:
           args=(--no-restore --configuration "$CONFIGURATION")
           [ -n "$PROJECT" ] && args=("$PROJECT" "${args[@]}")
           if [ "$WARNINGS_AS_ERRORS" = "true" ]; then
-            # Except NuGet's vulnerability audit (NU1900-NU1904), which the
-            # build replays from restore: a new advisory for any transitive
-            # package would otherwise fail every PR, whatever it changed.
-            # The image's Trivy gate is where a fixable one fails.
+            # Except NuGet's audit: a new advisory would fail every PR. The image's Trivy gate covers it.
             args+=(-warnaserror "-warnnotaserror:NU1900,NU1901,NU1902,NU1903,NU1904")
           fi
           dotnet build "${args[@]}"
 
-      # `--solution` or `--project`, not a positional path: MTP's `dotnet test`
-      # takes only the named options. Coverage files land in TestResults with
-      # generated names, one per test project, so several never overwrite
-      # each other; the report step merges them.
+      # MTP's `dotnet test` takes only named options.
       - name: Run dotnet test
         id: suite
         working-directory: ${{ inputs.working-directory }}
@@ -288,8 +235,6 @@ jobs:
           CONFIGURATION: ${{ inputs.configuration }}
           COVERAGE: ${{ inputs.coverage }}
         run: |
-          # Absolute, so the files land here whatever directory each test
-          # app runs from.
           args=(--no-build --configuration "$CONFIGURATION" --results-directory "$PWD/TestResults")
           case "$PROJECT" in
             "") ;;
@@ -301,9 +246,7 @@ jobs:
           fi
           dotnet test "${args[@]}"
 
-      # Runs when the suite ran, pass or fail, so one push reports both a
-      # failing test and a formatting finding. --no-restore: the restore
-      # above already ran, and a format check must not rewrite lock files.
+      # --no-restore: a format check must not rewrite lock files.
       - name: Format
         if: ${{ !cancelled() && inputs.format && (steps.suite.outcome == 'success' || steps.suite.outcome == 'failure') }}
         working-directory: ${{ inputs.working-directory }}
@@ -317,13 +260,7 @@ jobs:
             exit 1
           fi
 
-      # ReportGenerator merges every test project's Cobertura file into one,
-      # which the floor, diff-cover and the comment all read, and writes the
-      # Markdown summary. Pinned, because its arithmetic decides a required
-      # check, and run with `dotnet tool exec` (SDK 10+), so nothing is
-      # installed. renovate.json's regex manager keeps the pin current.
-      # Whenever the suite ran, pass or fail, because a failing suite is
-      # exactly when the reader wants to know what the tests reached.
+      # Pinned, because its arithmetic decides a required check.
       - name: Report coverage
         id: report
         if: ${{ !cancelled() && inputs.coverage && (steps.suite.outcome == 'success' || steps.suite.outcome == 'failure') }}
@@ -334,8 +271,7 @@ jobs:
           shopt -s globstar nullglob
           reports=(TestResults/**/*.cobertura.xml)
           if [ "${#reports[@]}" -eq 0 ]; then
-            # A suite that failed may have stopped before writing any, and
-            # its own log has the cause.
+            # A failed suite may have written none; its own log has the cause.
             if [ "$SUITE" = "failure" ]; then
               echo "::warning::The failed suite wrote no Cobertura file, so there is no coverage to report."
               exit 0
@@ -350,9 +286,7 @@ jobs:
           cp coverage/SummaryGithub.md coverage.md
           { echo "## Coverage"; echo; cat coverage.md; } >> "$GITHUB_STEP_SUMMARY"
 
-      # A floor on the total, checked on every event after a passing suite, so
-      # main is held to it as well as pull requests. A failing suite already
-      # fails the job, and its coverage measures nothing.
+      # On every event after a passing suite, so main is held to it too.
       - name: Coverage floor
         if: ${{ !cancelled() && steps.suite.outcome == 'success' && steps.report.outcome == 'success' && inputs.coverage-min != '' }}
         working-directory: ${{ inputs.working-directory }}
@@ -371,15 +305,11 @@ jobs:
           fi
           echo "Total line coverage ${total}% meets the ${COVERAGE_MIN}% floor."
 
-      # The merged Cobertura file names each source by its absolute path,
-      # which diff-cover maps back to the repository-relative paths in
-      # `git diff`. Same tool and version as python.yml's and go.yml's.
+      # diff-cover maps the Cobertura paths back to `git diff`'s.
       - name: Setup uv
         if: ${{ !cancelled() && steps.suite.outcome == 'success' && steps.report.outcome == 'success' && inputs.diff-coverage != '' && github.event_name == 'pull_request' }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      # Compared with HEAD^1, the merge commit's base-branch parent. Only after
-      # a passing suite: a failed test leaves coverage that measures nothing.
       - name: Diff coverage
         if: ${{ !cancelled() && steps.suite.outcome == 'success' && steps.report.outcome == 'success' && inputs.diff-coverage != '' && github.event_name == 'pull_request' }}
         working-directory: ${{ inputs.working-directory }}
@@ -401,8 +331,6 @@ jobs:
           fi
           exit "$status"
 
-      # One comment kept up to date, matched on an HTML marker, exactly as
-      # python.yml and go.yml do, each with its own marker.
       - name: Comment coverage on the pull request
         if: ${{ always() && inputs.coverage && inputs['coverage-pr-comment'] && github.event_name == 'pull_request' }}
         working-directory: ${{ inputs.working-directory }}
@@ -417,8 +345,7 @@ jobs:
           cat coverage.md >> comment.md
           existing=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
             --jq "map(select(.body | startswith(\"$marker\")))[0].id // empty")
-          # Never fatal: a read-only token (a fork, or a caller that did not
-          # grant pull-requests: write) must not fail a suite that passed.
+          # Never fatal: a read-only token must not fail a suite that passed.
           if [ -n "$existing" ]; then
             gh api -X PATCH "repos/$REPO/issues/comments/$existing" -F body=@comment.md >/dev/null \
               || echo "::warning::Could not update the coverage comment (needs pull-requests: write on the caller)."

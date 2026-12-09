@@ -1,53 +1,11 @@
 name: Terraform deploy
 
-# Credentialled plan, and optionally apply, of one root module against one
-# environment, authenticating with GitHub OIDC: to Azure by default, or to
-# Google Cloud through Workload Identity Federation with `cloud: gcp`.
+# Credentialled plan, and optionally apply, of one root module, over OIDC to Azure or (with
+# `cloud: gcp`) Google Cloud. A PR, a merge and a manual apply all run the same init and plan,
+# so a green PR plan proves the apply's; apply runs the saved plan, never a fresh one.
 #
-# One workflow rather than a plan one and an apply one, for the same reason as
-# docker.yml: a PR, a merge and a manual apply all run the same init and plan,
-# differing only in `apply` and in where the result goes (a PR comment, a
-# `terraform-pending` issue, or the apply itself), so a green plan on the PR
-# proves the plan the apply will run.
-#
-# Apply runs the saved plan from the same job, never a fresh plan, so what is
-# applied is exactly what was printed above it. It is skipped when the plan has
-# no changes.
-#
-# The job runs in the GitHub environment named by `environment`, for two
-# reasons. The identity's details live there as environment variables
-# (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID; or, with
-# `cloud: gcp`, GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_SERVICE_ACCOUNT), which
-# only a job in that environment can read. And the OIDC token's subject becomes
-# `<repo prefix>:environment:<environment>` for plans and applies alike, so one
-# federated credential per environment covers both.
-#
-# A configuration that also uses the github provider (github-repos) reads its
-# token from the TF_GITHUB_TOKEN secret on that same environment, never a
-# repository secret: a repository secret reaches a workflow run from any
-# branch, an environment secret only the jobs its branch rules let in. The
-# cloudflare provider (cloudflare) reads CLOUDFLARE_API_TOKEN the same way.
-# Either secret left unset is empty, and a configuration without that
-# provider never reads it.
-#
-# `drift: true` is the nightly drift check: the same plan, but its result is
-# recorded instead of acted on. It never applies and never opens or closes a
-# `terraform-pending` issue; it writes one `OpsEvents_CL` row (Kind `drift`,
-# Status `ok`, `drifted`, `pending` or `failed`) through the Logs Ingestion API,
-# and the platform's alert on that table is what tells someone. `pending` is a
-# plan with changes while this directory and environment's `terraform-pending`
-# issue is open: a merged change waiting to be applied, which that issue
-# already reports, so the alert leaves it alone.
-#
-# The drift event goes to Azure's Logs Ingestion API, so it is recorded only
-# for `cloud: azure` where the environment has the EVENTS_* variables. A GCP
-# configuration's drift check writes its status to the job summary, and
-# warns when it finds drift, instead.
-#
-# This is deliberately separate from terraform.yml, which stays credential-free:
-# a plan needs an identity with read on everything the configuration touches
-# and only succeeds once its dependencies exist, so only repos that meet both
-# call this.
+# Provider tokens come from the environment's secrets, never repository secrets, which reach a
+# run from any branch. `drift: true` records the plan's result instead of acting on it.
 
 on:
   workflow_call:
@@ -138,10 +96,8 @@ on:
         description: Runner label.
         type: string
         default: ubuntu-latest
-    # No `secrets:` block, deliberately: declaring TF_GITHUB_TOKEN here made
-    # `secrets.` resolve to the caller's (empty) value. The caller must still
-    # pass `secrets: inherit`, or the called job sees no secrets at all, its
-    # own environment's included.
+    # No `secrets:` block: declaring TF_GITHUB_TOKEN made it resolve to the caller's empty value.
+    # Callers must pass `secrets: inherit`.
     outputs:
       has-changes:
         description: '"true" when the plan had changes.'
@@ -153,18 +109,8 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 150 # backstop; the plan and apply steps' own limits fire first
     environment: ${{ inputs.github-environment || inputs.environment }}
-    # No permissions block, deliberately: the job inherits the caller's grant.
-    # A PR caller grants `pull-requests: write` for the plan comment and an
-    # apply caller doesn't, and a job that *requested* it here would refuse to
-    # start for any caller that didn't grant it.
-    #
-    # Applies share one group per directory and environment; a newer pending
-    # apply replacing an older one is fine, since the newer commit on main
-    # contains the older one. Plans are grouped by ref, so a push to one PR
-    # can't replace another PR's pending plan, or a pending apply. Overlapping
-    # plans and applies wait on the state lock instead. A drift check has its
-    # own group, so a nightly run never replaces a pending plan on main.
-    # Never cancel in progress: killing an apply mid-run leaves state locked.
+    # No permissions block: a job that requested `pull-requests: write` would refuse to start for an
+    # apply caller that didn't grant it. Never cancel in progress: a killed apply leaves state locked.
     concurrency:
       group: terraform-deploy-${{ github.repository }}-${{ inputs.directory }}-${{ inputs.environment }}-${{ inputs.apply && 'apply' || inputs.drift && 'drift' || github.ref }}
       cancel-in-progress: false
@@ -180,9 +126,7 @@ jobs:
       ARM_SUBSCRIPTION_ID: ${{ inputs.subscription-id || vars.AZURE_SUBSCRIPTION_ID }}
       TF_IN_AUTOMATION: "true"
     steps:
-      # Audit mode, as in container-apps-deploy.yml: an inventory of where this
-      # job connects, which github-repos' apply runs with Owner-level rights.
-      # Blocking comes later, from that inventory.
+      # Audit mode: an inventory of where a job running with Owner-level rights connects.
       - name: Harden runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
@@ -237,12 +181,8 @@ jobs:
             exit 1
           fi
 
-      # Every TF_VAR_* Actions variable (environment, repository or owner)
-      # becomes a Terraform input, so values that identify a person or a
-      # subscription live in GitHub rather than in a committed tfvars file.
-      # GitHub stores variable names upper-cased and Terraform matches
-      # TF_VAR_<name> case-sensitively, so the part after the prefix is
-      # lower-cased. A variable the configuration doesn't declare is ignored.
+      # Values that identify a person or a subscription live in GitHub, not a committed tfvars.
+      # GitHub upper-cases variable names and Terraform matches case-sensitively, hence lower-casing.
       - name: Export TF_VAR_* variables
         working-directory: .
         env:
@@ -263,11 +203,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # After checkout, because the action writes a credentials file into the
-      # workspace (and exports GOOGLE_APPLICATION_CREDENTIALS, which the gcs
-      # backend and the google provider both read), and checkout would remove
-      # it. The GitHub OIDC token it exchanges is the same one the Azure path
-      # uses, so the caller's `id-token: write` covers both.
+      # After checkout, which would remove the credentials file the action writes.
       - name: Authenticate to Google Cloud
         if: inputs.cloud == 'gcp'
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
@@ -275,10 +211,7 @@ jobs:
           workload_identity_provider: ${{ inputs.workload-identity-provider || vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ inputs.service-account || vars.GCP_SERVICE_ACCOUNT }}
 
-      # A repo with a mise.toml at its root gets every tool from it, at the
-      # versions (and, with a mise.lock, the checksums) it pins; the setup
-      # steps below are only for repos that have not moved yet. See
-      # "Toolchain from mise" in the README.
+      # The setup steps below are only for repos without a root mise.toml yet.
       - name: Detect mise.toml
         id: mise
         run: |
@@ -337,12 +270,10 @@ jobs:
             terraform init -input=false
           fi
 
-      # -detailed-exitcode: 0 is no changes, 2 is changes, 1 is an error. The
-      # lock timeout covers a PR plan overlapping an apply on main.
+      # The lock timeout covers a PR plan overlapping an apply on main.
       - name: Terraform plan
         id: plan
-        # Step limits, not just the job's: a hang fails the step, so the
-        # failure issue and drift event below still run.
+        # A hang fails the step, so the failure issue and drift event still run.
         timeout-minutes: 30
         env:
           TF_ENVIRONMENT: ${{ inputs.environment }}
@@ -366,9 +297,7 @@ jobs:
             *) exit "$code" ;;
           esac
 
-      # Deletes and replaces are the changes to read twice, so they are listed
-      # on their own in the PR comment, the summary and any pending issue. A
-      # replace is delete + create, so both show up here.
+      # Deletes and replaces are the changes to read twice.
       - name: List destroys
         id: destroys
         if: steps.plan.outputs.has-changes == 'true'
@@ -382,9 +311,7 @@ jobs:
           echo "list=$list" >> "$GITHUB_OUTPUT"
           while read -r line; do echo "::warning::Plan deletes $line"; done < "$list"
 
-      # One rendering for both the job summary and the PR comment. 60,000
-      # bytes keeps the comment under GitHub's 65,536-character limit with
-      # room for the wrapper; the full plan is always in the job log above.
+      # 60,000 bytes keeps the comment under GitHub's 65,536-character limit.
       - name: Render plan
         id: render
         env:
@@ -432,9 +359,6 @@ jobs:
           cat "$body" >> "$GITHUB_STEP_SUMMARY"
           echo "body=$body" >> "$GITHUB_OUTPUT"
 
-      # One comment per directory and environment, edited in place on every
-      # push, found by the hidden marker on its first line. Needs the caller
-      # to grant `pull-requests: write`.
       - name: Comment plan on the PR
         if: github.event_name == 'pull_request'
         env:
@@ -455,23 +379,15 @@ jobs:
 
       - name: Terraform apply
         if: inputs.apply && steps.plan.outputs.has-changes == 'true'
-        # Generous: an Azure gateway can take 45 minutes, and a killed apply
-        # leaves the state locked (manual-terraform-unlock clears it). This
-        # only stops a hang running for GitHub's six hours.
+        # An Azure gateway can take 45 minutes; this only stops a hang running for six hours.
         timeout-minutes: 90
         env:
           GITHUB_TOKEN: ${{ secrets.TF_GITHUB_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: terraform apply -input=false -no-color tfplan
 
-      # Infrastructure changes are applied by a human, not by a merge: the
-      # caller's push runs plan with `apply: false`, and a plan with changes
-      # becomes a `terraform-pending` issue (the creation emails the owner;
-      # repo-agent's weekly digest lists the open ones). Running the caller by
-      # hand with `apply: true` applies them, and that run, or any later plan
-      # with no changes, closes the issue. Later merges only refresh the body,
-      # so the issue doesn't email on every merge. Needs `issues: write`;
-      # without it this warns and the job's result is unchanged.
+      # A merge's plan with changes becomes a `terraform-pending` issue for a human to apply. Later
+      # merges only refresh the body, so it doesn't email on every merge.
       - name: Track pending changes
         if: always() && github.event_name != 'pull_request' && !inputs.drift && job.status == 'success'
         continue-on-error: true
@@ -524,15 +440,8 @@ jobs:
             gh issue close "$existing" -R "$REPOSITORY" --comment "$why: $RUN_URL (\`${REF:0:7}\`)" > /dev/null
           fi
 
-      # Also runs on a plan-only push whose plan is clean: main and the
-      # environment then agree, so an open "apply failed" issue is stale and is
-      # closed, rather than waiting for a manual apply with nothing to do.
-      #
-      # A failed apply on main opens an issue, because GitHub emails a failed run
-      # only to whoever triggered it, and most of these are triggered by
-      # Renovate's auto-merge, so nobody would hear. The issue @-mentions the
-      # repo owner. Needs the caller to grant `issues: write`; without it this
-      # warns and the job's result is unchanged. Cancelled runs are ignored.
+      # A clean plan closes a stale apply-failed issue. GitHub emails a failed run only to whoever
+      # triggered it, usually Renovate, so the issue is how anyone hears.
       - name: Report the outcome as an issue
         if: always() && github.event_name != 'pull_request' && job.status != 'cancelled' && (inputs.apply || steps.plan.outputs.has-changes == 'false')
         continue-on-error: true
@@ -547,9 +456,6 @@ jobs:
           MARKER: "<!-- deploy-failed:terraform-deploy:${{ inputs.directory }}:${{ inputs.environment }} -->"
           REF: ${{ github.sha }}
         run: |
-          # One open issue per workflow, environment (and directory), found
-          # by the hidden marker in its body. A repeat failure comments on it;
-          # the next success closes it.
           label=deploy-failed
           existing="$(gh issue list -R "$REPOSITORY" --label "$label" --state open \
             --json number,body --jq ".[] | select(.body | contains(\"$MARKER\")) | .number" | head -1)"
@@ -569,8 +475,7 @@ jobs:
             gh issue close "$existing" -R "$REPOSITORY" --comment "Recovered: $RUN_URL (\`$REF\`)" > /dev/null
           fi
 
-      # The drift check's only output. Plan ran with OIDC env vars, not an az
-      # session, so this logs in just to get a token for the ingestion API.
+      # Plan used OIDC env vars, not an az session, so this logs in for the ingestion token.
       - name: Azure login for the drift event
         if: always() && inputs.drift && inputs.cloud == 'azure' && vars.EVENTS_INGESTION_ENDPOINT != '' && vars.EVENTS_DCR_IMMUTABLE_ID != ''
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
@@ -579,12 +484,8 @@ jobs:
           tenant-id: ${{ env.ARM_TENANT_ID }}
           subscription-id: ${{ env.ARM_SUBSCRIPTION_ID }}
 
-      # Same shape as container-apps-deploy's deploy event. A plan that never
-      # ran (init failed, say) has no has-changes, which is a failed check, not
-      # a clean one. A failed post fails the job: a silent gap here would look
-      # exactly like a clean night. Changes with the `terraform-pending` issue
-      # open are `pending`, not `drifted`; if the issue can't be read (no
-      # `issues: read`), they stay `drifted`, so nothing is hidden.
+      # A plan that never ran is a failed check, not a clean one. If the pending issue can't be read,
+      # changes stay `drifted`, so nothing is hidden.
       - name: Record the drift event
         if: always() && inputs.drift && job.status != 'cancelled'
         working-directory: .

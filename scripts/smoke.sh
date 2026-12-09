@@ -1,45 +1,12 @@
 #!/usr/bin/env bash
-# Proves an image tag is live: `make smoke` after `make deploy`, locally or in
-# container-apps-deploy.yml, which rolls back when this fails.
+# Proves an image tag is live; container-apps-deploy.yml rolls back when it fails.
 #
 #   smoke.sh <tag> <resource-group> <image-without-tag> app:<name>... job:<name>...
 #
-# The one copy. Each app repo's `make smoke` fetches it from this repository at
-# the commit its cd-publish pins container-apps-deploy.yml to, so CI and a
-# local run use the same version, and Renovate's bump of that pin moves both.
-# It used to be copied verbatim into every app repo.
-#
-# A green `az containerapp update` only means Azure accepted the image. The
-# apps scale to zero, so a revision whose container never starts can go live
-# unnoticed until someone opens the page. So for each app this checks, on its
-# default FQDN (the custom domain may not be bound yet):
-#
-#   - the latest revision is configured with the image;
-#   - /healthz answers 200 and reports the tag as `version`, retrying through
-#     a cold start. An image from before `version` existed is accepted once the
-#     latest *ready* revision is the one running it, so rolling back to one
-#     still passes;
-#   - /readyz answers 200 (not checked on a rollback to an image without
-#     `version`, which may predate it).
-#
-# For a job, the configured image, and then one run of it with its args
-# swapped for `selfcheck`: the same image, identity, env and secrets as a real
-# run, but the app's selfcheck command only loads its settings, reads its
-# secrets and reaches its storage or database, and sends nothing. A real run
-# would email, spend LLM tokens or trade. Every job's run is started before
-# any is waited on. With SMOKE_PHASE=rollback (container-apps-deploy.yml sets
-# it) the runs are skipped: the old image may predate `selfcheck`, it has
-# already run here, and restoring service shouldn't wait on it.
-#
-# With SMOKE_BROWSER=1 (container-apps-deploy.yml's `browser-check: true`),
-# each app's home page is also loaded in Chromium on its default FQDN, once
-# /readyz passes, and must end on a 200 with no console error. Unauthenticated:
-# for a passcode-gated app that is the login page under the real deployed
-# headers, so a broken base template, a missing asset or a CSP block fails the
-# release. Needs uv, and Chromium's system libraries already installed
-# (container-apps-deploy.yml's Test stage installs both first; on a laptop,
-# `uvx --from playwright playwright install-deps chromium` once). Not on a
-# rollback. A failed favicon load is ignored: several apps serve none.
+# Apps scale to zero, so Azure accepting the image proves nothing: each app's /healthz must
+# report the tag, through a cold start. Each job gets one `selfcheck` run, which sends nothing.
+# SMOKE_BROWSER=1 also loads each home page in Chromium. On SMOKE_PHASE=rollback the old image
+# has already run here, so selfcheck and the browser are skipped.
 set -euo pipefail
 
 if [[ $# -lt 4 ]]; then
@@ -52,8 +19,7 @@ timeout="${SMOKE_TIMEOUT:-300}"
 job_timeout="${SMOKE_JOB_TIMEOUT:-600}"
 phase="${SMOKE_PHASE:-release}"
 browser="${SMOKE_BROWSER:-0}"
-# Pinned rather than floating, so the check can't change under a deploy.
-# container-apps-deploy.yml passes its own pin, which it also installed.
+# Pinned so the check can't change under a deploy.
 playwright_version="${SMOKE_PLAYWRIGHT_VERSION:-1.65.3}"
 browser_installed=0
 body_file="$(mktemp)"
@@ -65,9 +31,8 @@ fail() {
   exit 1
 }
 
-# ARM answers the odd read with a 503 (market-agent's v0.26.3 deploy was
-# rolled back for one), so read-only az calls get four tries. The POST that
-# starts a selfcheck run doesn't: a retry could start a second run.
+# ARM answers the odd read with a 503, so reads get four tries. Starting a run doesn't: a retry
+# could start a second one.
 az_read() {
   local attempt
   for attempt in 1 2 3 4; do
@@ -106,8 +71,7 @@ check_app() {
     sleep 10
   done
 
-  # Rolling back to an image from before `version`: it may predate /readyz too
-  # (market-agent's dashboard did), and it has already run here.
+  # An image from before `version` may predate /readyz too, and it has already run here.
   if [[ "$phase" == rollback && -z "$version" ]]; then
     echo "smoke: $name: $tag live (rollback to an image without version; /readyz not checked)"
     return 0
@@ -126,9 +90,7 @@ check_browser() {
   local name="$1" url="$2"
   command -v uv >/dev/null || fail "SMOKE_BROWSER=1 needs uv on PATH (the repo's mise.toml)"
   if ((browser_installed == 0)); then
-    # A no-op when the workflow already installed this version's Chromium.
-    # Never --with-deps here: that is apt under sudo, inside a smoke test
-    # whose failure rolls a release back.
+    # Never --with-deps: that is apt under sudo, inside a check whose failure rolls back a release.
     uv run --quiet --no-project --with "playwright==$playwright_version" \
       playwright install chromium >/dev/null ||
       fail "could not install Chromium for the browser check"
@@ -174,9 +136,7 @@ check_job() {
   echo "smoke: job $name: configured with $tag"
   [[ "$phase" != rollback ]] || return 0
 
-  # The job's own template, args swapped. ARM's start API rather than
-  # `az containerapp job start --args`, which builds the override from its
-  # flags alone and drops the env (and with it every secret reference).
+  # ARM's start API: `az containerapp job start --args` drops the env, and every secret reference.
   body="$(jq -c '.properties.template | {
       containers: [.containers[] | {image, name, command, env, resources} + {args: ["selfcheck"]}],
       initContainers: [(.initContainers // [])[] | {image, name, command, args, env, resources}]

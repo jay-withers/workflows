@@ -1,18 +1,7 @@
 name: CodeQL
 
-# Reusable CodeQL code scanning: static analysis that traces untrusted input
-# through the code to where it is used — the injection, path-traversal and
-# deserialisation bugs a linter cannot see because they span functions.
-#
-# Exists because the DAST scanner in jay-withers/security-testing can only
-# attack what is reachable without logging in, which for most apps here is a
-# login form. CodeQL reads every code path, including everything behind the
-# login, on every pull request.
-#
-# Results land in the repository's Security tab (code scanning alerts) and as
-# annotations on the pull request, not as a pass/fail of this job: an analysis
-# that ran is green whatever it found. Whether a new alert should block a merge
-# is a ruleset decision (code scanning merge protection), made per repository.
+# Reusable CodeQL: reads every code path, including everything behind a login the DAST
+# scanner can't reach. Green whatever it finds; blocking is a ruleset decision.
 on:
   workflow_call:
     inputs:
@@ -43,10 +32,7 @@ jobs:
     name: Analyze (${{ matrix.language }})
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 30
-    # Deliberately no `permissions` block, as in python.yml: a called workflow
-    # can never hold more than its caller, so the caller grants
-    # `security-events: write` (to upload results), `contents: read` and
-    # `actions: read`. Without security-events: write the upload fails on a 403.
+    # No permissions block, as in python.yml: callers grant `security-events: write`.
     strategy:
       # One language failing to analyse must not hide another's results.
       fail-fast: false
@@ -56,10 +42,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Go only: CodeQL extracts Go from a build, so it needs a Go, and the
-      # one mise.toml pins (as go.yml uses) rather than whatever the runner
-      # image carries. GOTOOLCHAIN=local stops go.mod's `go` line quietly
-      # downloading another.
+      # Go only: CodeQL extracts Go from a build, with the Go mise.toml pins.
       - name: Setup mise
         if: matrix.language == 'go'
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
@@ -82,8 +65,7 @@ jobs:
           build-mode: ${{ matrix.language == 'go' && 'autobuild' || 'none' }}
           queries: ${{ inputs.queries }}
 
-      # The category keeps each language's results separate in code scanning,
-      # so a later run for one language does not close the other's alerts.
+      # Separate categories, so one language's run doesn't close another's alerts.
       - name: Analyse
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:

@@ -43,10 +43,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # A repo with a mise.toml at its root gets every tool from it, at the
-      # versions (and, with a mise.lock, the checksums) it pins; the setup
-      # steps below are only for repos that have not moved yet. See
-      # "Toolchain from mise" in the README.
+      # The setup steps below are only for repos without a root mise.toml yet.
       - name: Detect mise.toml
         id: mise
         run: |
@@ -107,12 +104,7 @@ jobs:
           fi
           pre-commit --version
 
-      # tflint --init looks each plugin's release up through the GitHub API.
-      # Anonymous, that is 60 requests an hour per IP, shared by every job on
-      # a hosted runner's address, so other people's jobs can use it up
-      # (403 "API rate limit exceeded"). With GITHUB_TOKEN it counts against
-      # this repository's own allowance instead. Reading public releases needs
-      # no extra permission.
+      # Anonymous GitHub API calls share a hosted runner's 60-an-hour limit with other people's jobs.
       - name: Initialise TFLint plugins
         if: inputs.terraform
         env:
@@ -148,8 +140,7 @@ jobs:
         run: pip install pre-commit
 
       - name: Run pre-commit
-        # no-commit-to-branch is a local guard against committing to main; it
-        # always fails in CI when checked out on main, so skip it here.
+        # no-commit-to-branch always fails in CI checked out on main.
         env:
           SKIP: no-commit-to-branch
         run: pre-commit run --all-files --show-diff-on-failure --color=always

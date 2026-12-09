@@ -1,19 +1,8 @@
 name: Docker
 
-# Reusable container image CI/CD: builds one or more images from the calling
-# repository and optionally pushes them.
-#
-# One workflow rather than a build one and a publish one, because they are the
-# same job with `push` flipped. Keeping them separate meant the pull request
-# build and the release build drifted — different contexts, different
-# platforms, different cache scopes — so a green PR proved less about the
-# release than it appeared to. Here a PR calls this with `push: false` and the
-# release calls it with `push: true`, and nothing else differs.
-#
-# Nothing is tagged `latest` and no tag is ever moved, deliberately. Azure
-# Container Apps creates a revision only when the template changes, so
-# re-pushing a moving tag deploys nothing and reports success — the one failure
-# mode a release pipeline must not have.
+# Builds images from the calling repository and optionally pushes them. One workflow with
+# `push` flipped, so a green PR build proves the release build. No tag is ever moved: Container
+# Apps makes a revision only when the template changes, so a moved tag deploys nothing.
 
 on:
   workflow_call:
@@ -134,22 +123,14 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 75 # backstop; the build step's own limit fires first
     strategy:
-      # Off so every image reports independently: the first broken Dockerfile
-      # must not hide whether the others are broken too.
+      # The first broken Dockerfile must not hide whether the others are broken too.
       fail-fast: false
       matrix:
         image: ${{ fromJSON(inputs.images) }}
-    # No `permissions` block, for the reason python.yml documents: a called
-    # workflow can never hold more than its caller, so pinning `contents: read`
-    # here would make `packages: write` unobtainable however the caller is
-    # configured, and every push would fail on a permission the caller had
-    # actually granted. Callers must set their own — the README's examples do.
+    # No permissions block: a called workflow never holds more than its caller, so pinning
+    # `contents: read` here would make `packages: write` unobtainable.
     steps:
-      # This workflow builds whatever code it checks out. On `pull_request`
-      # that is the point (CI building the PR), and that event carries no
-      # secrets. Under `pull_request_target` the same build would run a
-      # stranger's code with the base repository's secrets and a write token,
-      # so that event is refused outright rather than trusted to every caller.
+      # pull_request_target would build a stranger's code with secrets and a write token.
       - name: Refuse pull_request_target
         if: github.event_name == 'pull_request_target'
         run: |
@@ -161,9 +142,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      # Resolved here rather than interpolated into `tags:` directly, so the
-      # inputs reach the shell through the environment and a tag value cannot
-      # execute anything.
+      # Through the environment, so a tag value cannot execute anything.
       - name: Resolve image references
         id: refs
         env:
@@ -178,26 +157,15 @@ jobs:
           prefix="${IMAGE_PREFIX:-$REPOSITORY}"
           image="$REGISTRY/$prefix/$NAME"
 
-          # Split on any whitespace, so a caller can pass one tag, a
-          # space-separated pair, or a YAML block scalar per line. Read from a
-          # stream rather than left unquoted, which would be exactly the word
-          # splitting SC2086 is right to flag.
-          #
-          # The '\n' in the printf is load-bearing. `read` returns non-zero on
-          # a final line with no trailing newline, and the loop body does not
-          # run for it — so `printf '%s'` silently dropped a single-tag input
-          # entirely, and published only the SHA tag.
+          # The '\n' is load-bearing: `read` skips a final line with no newline, which once dropped a
+          # single-tag input and published only the SHA tag.
           values=()
           while read -r tag; do
             [ -n "$tag" ] || continue
             values+=("$tag")
           done < <(printf '%s\n' "$TAGS" | tr -s '[:space:]' '\n')
 
-          # Guards the above rather than only the empty-input case. The
-          # original bug published a usable image under one tag and lost the
-          # other, so "push succeeded" was not evidence the tags were right:
-          # a non-empty `tags` input that yields no values is now an error,
-          # whatever tag-with-sha may have added.
+          # A non-empty `tags` input that yields no values is an error, whatever tag-with-sha added.
           if [ -n "${TAGS//[[:space:]]/}" ] && [ ${#values[@]} -eq 0 ]; then
             echo "::error::tags was non-empty but no tag values parsed out of it: '$TAGS'"
             exit 1
@@ -206,9 +174,7 @@ jobs:
             values+=("$(git rev-parse --short HEAD)")
           fi
 
-          # A push with no tags would succeed at the build and silently
-          # publish nothing usable, so fail here instead. A build that is not
-          # pushing needs no tag at all.
+          # A push with no tags would publish nothing usable.
           if [ "$PUSH" = "true" ] && [ ${#values[@]} -eq 0 ]; then
             echo "::error::push is true but no tags were resolved — pass tags and/or tag-with-sha."
             exit 1
@@ -234,71 +200,37 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The cache is keyed by image name and shared between a pushing and a
-      # non-pushing call, so a release usually reuses the layers its pull
-      # request already built.
-      #
-      # Two GHCR things `packages: write` cannot supply, for a first push:
-      # a new package is private whatever the repository's visibility, so it
-      # has to be made public once if anything pulls anonymously; and
-      # GITHUB_TOKEN can only write to a package *linked* to this repository.
-      # A package first pushed by hand is user-scoped and unlinked, and this
-      # step then fails `denied: permission_denied: write_package`, which reads
-      # like a missing permission rather than a missing link. The
-      # `org.opencontainers.image.source` label establishes the link, but only
-      # from a push that is already allowed — so either push once by hand with
-      # the label in place, or grant the repository Write under the package's
-      # "Manage Actions access".
+      # A package first pushed by hand is unlinked, and GITHUB_TOKEN then fails with
+      # `denied: permission_denied: write_package`: grant the repository Write under the package's
+      # "Manage Actions access", or push once by hand with the source label in place.
       - name: Resolve OS_PATCH_DATE
         id: patch-date
         run: echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
 
       - name: Build ${{ matrix.image.name }} for ${{ inputs.platforms }}
         id: build
-        # A hang fails the build (so the report job still opens its issue)
-        # rather than cancelling it. Sized for an emulated multi-arch build.
+        # A hang fails the build, so the report job still opens its issue.
         timeout-minutes: 60
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.image.context }}
           platforms: ${{ inputs.platforms }}
           push: ${{ inputs.push }}
-          # A pull request build is loaded into the local daemon under a
-          # local-only tag so Trivy can scan it; a pushed build is scanned
-          # from the registry instead. Loading needs a single platform.
-          # The Python, Node and .NET checks (below) run the loaded image too.
+          # Loaded under a local-only tag so Trivy and the version checks can run it.
           load: ${{ !inputs.push && (inputs.scan || matrix.image.python != '' || matrix.image.node != '' || matrix.image.dotnet != '') && !contains(inputs.platforms, ',') }}
-          # The local tag only on a build that does not push: pushed, it would
-          # go to Docker Hub.
+          # Pushed, the local tag would go to Docker Hub.
           tags: |
             ${{ steps.refs.outputs.tags }}
             ${{ !inputs.push && format('local-scan/{0}:{1}', matrix.image.name, github.run_id) || '' }}
           cache-from: type=gha,scope=${{ matrix.image.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}
-          # The layer cache is keyed by instruction, so a Dockerfile's
-          # `apt-get upgrade`/`apk upgrade` step is reused until its line or the
-          # base digest changes, and security fixes published since then never
-          # reach the image: Trivy then fails the build on a "fixable"
-          # vulnerability the upgrade step was written to fix. A build arg
-          # invalidates the cache from where a Dockerfile declares it, so one
-          # that changes daily re-runs only what follows `ARG OS_PATCH_DATE`
-          # (put it just before the upgrade step) once a day, and leaves
-          # everything above it cached. A Dockerfile without the ARG ignores it.
+          # Changes daily, so the layers after `ARG OS_PATCH_DATE` re-run once a day and pick up
+          # security fixes the cached upgrade step would otherwise never see.
           build-args: |
             OS_PATCH_DATE=${{ steps.patch-date.outputs.date }}
 
-      # Trivy, on every build. Findings of every severity go to the Security
-      # tab, where repo-agent's weekly digest reads them. A pull request also
-      # fails on `scan-fail-on` severities that have a fix available: that is
-      # the one kind of finding a PR can act on (bump the base or the package),
-      # and it stops Renovate auto-merging an image that ships one. Unfixed
-      # findings never block; nothing in a PR can fix them. A publish never
-      # fails on a finding, since the image is already pushed and failing
-      # would only skip the deploy of whatever else that release carries.
-      # Accepted risks go in a `.trivyignore` at the repo root.
-      #
-      # Deliberately unpinned Trivy version, as in dev-containers' cd-scan: a
-      # scanner is only as good as its newest detection logic.
+      # A PR fails on fixable findings at `scan-fail-on`, the only kind it can act on; a publish never
+      # fails, since the image is already pushed. Unpinned, as in dev-containers' cd-scan.
       - name: Install Trivy
         if: inputs.scan && (inputs.push || !contains(inputs.platforms, ','))
         uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
@@ -324,13 +256,10 @@ jobs:
           ignore=()
           if [ -f .trivyignore ]; then ignore=(--ignorefile .trivyignore); fi
 
-          # Everything, for the Security tab.
           trivy image --quiet "${ignore[@]}" --format sarif \
             --output "$RUNNER_TEMP/trivy-$NAME.sarif" "$ref"
           echo "sarif=$RUNNER_TEMP/trivy-$NAME.sarif" >> "$GITHUB_OUTPUT"
 
-          # The gate: fixable findings at the failing severities. Printed as a
-          # table either way, so the log says what was found.
           gate=0
           if [ "$PUSH" != "true" ] && [ -n "$FAIL_ON" ]; then
             trivy image --quiet --skip-db-update "${ignore[@]}" --ignore-unfixed \
@@ -349,18 +278,9 @@ jobs:
           sarif_file: ${{ steps.scan.outputs.sarif }}
           category: trivy-${{ matrix.image.name }}
 
-      # Provenance: a signed statement that this digest was built by this
-      # workflow, from this repository at this commit, which a deploy can check
-      # before rolling the tag out. A tag can be re-pointed by anyone holding a
-      # package write token; a signature over the digest can't be forged.
-      #
-      # Signed with GitHub's OIDC token, so a caller that hasn't granted
-      # `id-token: write` would fail here, after the push. That is checked
-      # first and skipped with a warning instead, so the image still ships.
-      # actions/attest-* rather than raising buildx's own `provenance`/`sbom`
-      # (it already adds min-mode provenance by default): buildx's are
-      # unsigned, while these are signed by this workflow's identity, which
-      # `gh attestation verify --signer-workflow` can pin.
+      # A tag can be re-pointed by anyone with package write; a signature over the digest can't.
+      # Without `id-token: write` this warns and is skipped, so the image still ships. Not buildx's
+      # own provenance: that is unsigned.
       - name: Check attestation permissions
         id: attest
         if: inputs.push && inputs.attest
@@ -379,9 +299,7 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
-      # The SBOM comes from the Trivy that's already installed, scanning the
-      # pushed digest rather than a tag, so it describes exactly what was
-      # attested above.
+      # From the pushed digest, so it describes exactly what was attested.
       - name: Generate ${{ matrix.image.name }} SBOM
         id: sbom
         if: steps.attest.outputs.enabled == 'true' && inputs.scan
@@ -402,17 +320,8 @@ jobs:
           sbom-path: ${{ steps.sbom.outputs.path }}
           push-to-registry: true
 
-      # Last, so the findings are uploaded before the job fails on them.
-      # The image's own interpreter against the one mise.toml pins, which is
-      # what local test runs and python.yml's suite run on. They are pinned in
-      # two places (the image's base, often another repository's, and
-      # mise.toml) and nothing else compares them, so a pass in CI could
-      # otherwise say nothing about the interpreter that ships. Major.minor
-      # only: a patch release changes no behaviour a suite would see. On a
-      # build that does not push, which is every pull request and the daily
-      # build of main, so drift on either side fails a PR or opens the
-      # build-failed issue. After the scan and its upload, so a mismatch
-      # never hides the image's findings.
+      # The image's interpreter and mise.toml's are pinned in two places nothing else compares.
+      # After the scan's upload, so a mismatch never hides the image's findings.
       - name: Check ${{ matrix.image.name }}'s Python matches mise.toml
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.push && matrix.image.python != '' && !contains(inputs.platforms, ',') }}
         env:
@@ -428,9 +337,7 @@ jobs:
             echo "::error::$NAME sets python, but the repository has no mise.toml at its root to compare with."
             exit 1
           fi
-          # tomllib, not a regex: mise takes `python = "3.15.2"`, a list
-          # (`["3.15"]`, the first is the default) or a table with `version`,
-          # and only [tools] counts.
+          # tomllib, not a regex: mise takes a string, a list or a table, and only [tools] counts.
           pinned="$(python3 - "$config" <<'PY'
           import re, sys, tomllib
           tool = tomllib.load(open(sys.argv[1], "rb")).get("tools", {}).get("python")
@@ -457,17 +364,7 @@ jobs:
           fi
           echo "$NAME's image runs Python $image, as $config pins."
 
-      # The Node counterpart of the Python check above, for what node.yml's
-      # suite runs on. Major only: Node's release lines are its majors, and a
-      # minor within one changes nothing a suite would see. mise.toml must pin
-      # a number; an alias such as "lts" names no one version to compare.
-      #
-      # The pin is the one mise would use in the image's build context: the
-      # nearest mise.toml or .mise.toml from the context up to the repository
-      # root that pins node. That is the config node.yml's suite runs on when
-      # its working-directory is the context, so a package in a subdirectory
-      # with its own pin (as tests/node has) is compared with that pin, not
-      # the root's.
+      # Major only, against the nearest mise.toml from the build context up that pins node.
       - name: Check ${{ matrix.image.name }}'s Node matches mise.toml
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.push && matrix.image.node != '' && !contains(inputs.platforms, ',') }}
         env:
@@ -476,10 +373,7 @@ jobs:
           NAME: ${{ matrix.image.name }}
           CONTEXT: ${{ matrix.image.context }}
         run: |
-          # tomllib, as for Python: a string, a list (the first is the
-          # default) or a table with `version`, and only [tools] counts.
-          # Prints "<config>\t<major>", "<config>\t" for a pin that is not a
-          # number, or nothing when no config pins node.
+          # Prints "<config>\t<major>", "<config>\t" for a non-number, or nothing when unpinned.
           found="$(python3 - "${CONTEXT:-.}" <<'PY'
           import os, re, sys, tomllib
           root = os.path.realpath(".")
@@ -527,19 +421,8 @@ jobs:
           fi
           echo "$NAME's image runs Node $image, as $config pins."
 
-      # The .NET counterpart, for what dotnet.yml's suite runs on: mise.toml
-      # pins the SDK, and a framework-dependent app runs on the image's
-      # runtime, which by default does not roll forward to a new major. So a
-      # dotnet-app release that moved to a new runtime would otherwise pass
-      # container-build, auto-merge and fail at startup. Every
-      # Microsoft.NETCore.App runtime in the image must match the pin's
-      # major.minor (SDK 11.0.100 is runtime 11.0; each .NET release is an X.0
-      # line, so a bare major "11" reads as 11.0); an SDK band or patch
-      # changes nothing an app would see. The SDK pin stands for the app's
-      # TargetFramework: deliberately, since the estate's apps target the SDK
-      # they pin, so an app on an older TFM than its SDK fails here by design.
-      # The pin is found as for Node: the nearest mise.toml or .mise.toml from
-      # the context up to the root that pins dotnet.
+      # A framework-dependent app doesn't roll forward to a new runtime major, so a mismatch would
+      # pass container-build and fail at startup. Every runtime must match the SDK pin's major.minor.
       - name: Check ${{ matrix.image.name }}'s .NET runtime matches mise.toml
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.push && matrix.image.dotnet != '' && !contains(inputs.platforms, ',') }}
         env:
@@ -548,8 +431,6 @@ jobs:
           NAME: ${{ matrix.image.name }}
           CONTEXT: ${{ matrix.image.context }}
         run: |
-          # Prints "<config>\t<major.minor>", "<config>\t" for a pin that is
-          # not a version, or nothing when no config pins dotnet.
           found="$(python3 - "${CONTEXT:-.}" <<'PY'
           import os, re, sys, tomllib
           root = os.path.realpath(".")
@@ -610,8 +491,7 @@ jobs:
           fi
           echo "$NAME's image runs .NET $runtimes, as $config pins."
 
-      # Not run on a multi-platform build, which is never loaded into the
-      # daemon; said so rather than skipped silently.
+      # A multi-platform build is never loaded, so said rather than skipped silently.
       - name: Note the skipped Python check
         if: ${{ !inputs.push && matrix.image.python != '' && contains(inputs.platforms, ',') }}
         env:
@@ -658,17 +538,8 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # A scheduled build of main reports through an issue, because nothing else
-  # would. The gate fails on a fixable CVE published after the last merge,
-  # and nothing has changed on main to trigger a build, so the first anyone
-  # heard was a Renovate PR failing container-build for a reason that had
-  # nothing to do with it. Every other PR then failed the same way, and
-  # repo-agent's weekly digest named them 11-13 days later (security-testing's
-  # pyasn1, November 2026). A daily build with this on gets an email the day
-  # the fix is available. Same shape as container-apps-deploy.yml's
-  # deploy-failed issue: one open issue per repository, found by a hidden
-  # marker, a comment per repeat failure, and closed by the next success.
-  # Needs `issues: write`; without it this warns and the result stands.
+  # A scheduled build of main opens an issue, because nothing else would hear of a fixable CVE
+  # published after the last merge: Renovate's PRs would just start failing. Needs `issues: write`.
   report:
     name: Report
     needs: build

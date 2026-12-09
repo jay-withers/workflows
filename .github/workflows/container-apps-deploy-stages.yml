@@ -1,44 +1,13 @@
 name: Container Apps deploy stages
 
-# Internal: the Deploy, Test, Rollback and Report stages of
-# container-apps-deploy.yml, which calls this file once its gate decides to
-# deploy, through GitHub's `$/` self-reference: it always resolves to this
-# repository at the caller's own commit, where a `./` path's meaning for a
-# caller in another repository is less clearly documented. Not part of the public API: call
-# container-apps-deploy.yml, never this, since the gate, the pull_request
-# refusal before any issue opens, and the lock below all live there.
+# Internal: call container-apps-deploy.yml, never this. A separate file so its caller's job
+# holds one concurrency lock across every stage: another release's deploy landing between
+# this one's deploy and smoke test would fail the test, and the rollback would then
+# overwrite the other release.
 #
-# Why a second file rather than four jobs in container-apps-deploy.yml: the
-# stages must hold one lock between them. Deploy, smoke test and rollback of
-# one release can't let another release's deploy in between: run B deploying
-# after A's deploy but before A's smoke test would fail A's test (B's tag is
-# live, not A's), and A's rollback would then overwrite B with the tag A
-# recorded. A job's `concurrency` lasts only as long as that job, and a
-# workflow-level group in container-apps-deploy.yml would also queue the gate,
-# so a person's release waiting behind a deploy (and replaced by a newer
-# pending one) would never open its deploy-pending issue, and the newer
-# Renovate release would ship it unheld. A job that calls a reusable workflow
-# takes `concurrency` like any other, and holds it until every job inside has
-# finished. So the caller's `deploy` job calls this file under the per-repo,
-# per-environment group, and the stages run inside that one lock.
-#
-# Every stage that touches Azure runs in the caller's GitHub environment, so
-# its OIDC subject is `<repo prefix>:environment:<environment>` as before.
-# Only Deploy creates a deployment on the Environments page; Test, Rollback
-# and Report use the environment with `deployment: false`, so a run records
-# one deployment, as it did when it was one job. That deployment's status is
-# the Deploy job's, so it only says Azure accepted the image (`make deploy`),
-# not whether the smoke test passed or the release was rolled back. The real
-# outcome is the Deployments_CL row (obsview) and the deploy-failed issue.
-# Marking the deployment from Report would need `deployments: write` from
-# every caller, so it isn't done.
-#
-# Every step has a `timeout-minutes`, and each job's limit is above the sum
-# of its steps'. A hang then fails a step instead of cancelling the job, so
-# Rollback and Report still run (both skip when a stage was cancelled).
-#
-# The jobs repeat their toolchain steps through YAML anchors (`&name` on the
-# first use, `*name` after), so Renovate's pin bump and any fix land once.
+# Only Deploy records a deployment on the Environments page, so its status says only that
+# Azure accepted the image. Each job's limit is above the sum of its steps', so a hang fails
+# a step and Rollback and Report still run.
 
 on:
   workflow_call:
@@ -113,41 +82,28 @@ on:
         default: ""
 
 jobs:
-  # Records what is live, then runs `make deploy`. No later step, so the job's
-  # result is the deploy's (or an earlier check's, with nothing changed).
   deploy:
     name: Deploy
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 85 # above the sum of its steps' limits (79)
     environment: ${{ inputs.environment }}
-    # No permissions block, deliberately: the jobs inherit the caller's grant,
-    # which must include `id-token: write` and `contents: read`.
+    # No permissions block: the jobs inherit the caller's grant.
     outputs:
-      # Whether the caller's Makefile has the smoke target: Test and Rollback
-      # run only when it does.
       smoke: ${{ steps.smoke.outputs.enabled }}
-      # The tag live before this deploy, the one to roll back to.
       previous: ${{ steps.live.outputs.tag }}
-      # The Deploy step's outcome: `failure` means `make deploy` ran and may
-      # have changed something, so Rollback runs; `skipped` or empty means an
-      # earlier step failed and nothing changed.
+      # `failure` means `make deploy` ran and may have changed something, so Rollback runs.
       deployed: ${{ steps.deploy.outcome }}
     env: &job-env
       ARM_USE_OIDC: "true"
       ARM_CLIENT_ID: ${{ inputs.client-id || vars.AZURE_CLIENT_ID }}
       ARM_TENANT_ID: ${{ inputs.tenant-id || vars.AZURE_TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ inputs.subscription-id || vars.AZURE_SUBSCRIPTION_ID }}
-      # The Playwright the browser check installs and runs (browser-check: true),
-      # passed to scripts/smoke.sh so both use the same one. Renovate bumps it
-      # here and smoke.sh's fallback together (renovate.json's custom manager).
+      # Renovate bumps this and smoke.sh's fallback together.
       SMOKE_PLAYWRIGHT_VERSION: "1.65.3"
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "0"
     steps:
-      # Audit mode: records every outbound connection this job makes, in the
-      # run's StepSecurity insights, without blocking any. The inventory comes
-      # first; an allow-list (egress-policy: block) only once it shows what a
-      # deploy legitimately reaches.
+      # Audit only until the inventory shows what a deploy legitimately reaches.
       - &harden-runner
         name: Harden runner
         timeout-minutes: 2
@@ -155,8 +111,7 @@ jobs:
         with:
           egress-policy: audit
 
-      # The gate checked this already; checked again here so these stages
-      # never deploy from a pull request or an odd ref, however they're called.
+      # Checked again so these stages never deploy from a pull request or an odd ref.
       - name: Validate trusted deploy context and version ref
         timeout-minutes: 1
         env:
@@ -168,8 +123,7 @@ jobs:
             exit 1
           fi
 
-          # No tag name holds whitespace or a control character, and a
-          # newline would let the version add lines to a step's outputs.
+          # A newline would let the version add lines to a step's outputs.
           case "$INPUT_VERSION" in
             *[[:space:][:cntrl:]]*)
               echo "::error::inputs.version must not contain whitespace or control characters."
@@ -177,7 +131,6 @@ jobs:
               ;;
           esac
 
-          # Only allow deploying explicit tags (refs/tags/*) or release-like tags (vX.Y.Z...).
           case "$INPUT_VERSION" in
             refs/tags/*) ;;
             v[0-9]*)
@@ -192,12 +145,8 @@ jobs:
               ;;
           esac
 
-      # A tag is a pointer anyone with package write can move. Its provenance
-      # attestation is signed over the digest by the workflow that built it,
-      # so this proves the image about to go live was built by docker.yml from
-      # this repository, not pushed by hand or by something else holding a
-      # token. The bundle is read from the registry (docker.yml pushes it
-      # there), so no extra permission is needed, and the packages are public.
+      # A tag is a pointer anyone with package write can move; the attestation proves docker.yml
+      # built this digest from this repository.
       - name: Verify image provenance
         if: inputs.verify-images != ''
         timeout-minutes: 10
@@ -246,8 +195,7 @@ jobs:
         with:
           ref: ${{ inputs.version }}
 
-      # A repo with a mise.toml at its root gets Terraform from it; the tag
-      # being deployed may predate it, so .terraform-version still works.
+      # The tag being deployed may predate mise.toml, so .terraform-version still works.
       - &detect-mise
         name: Detect mise.toml
         id: mise
@@ -336,8 +284,7 @@ jobs:
         run: |
           # Not fatal: a first deploy has nothing live to roll back to.
           if out="$(make -s "$LIVE_TARGET" ENV="$TF_ENVIRONMENT")"; then
-            # Only a valid image tag counts. On a first deploy the target
-            # prints nothing, and the last line would be someone's log output.
+            # Only a valid image tag counts: on a first deploy the last line could be anyone's log output.
             tag="$(printf '%s\n' "$out" | tail -n 1)"
             if ! printf '%s' "$tag" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'; then
               tag=""
@@ -350,8 +297,7 @@ jobs:
 
       - name: Deploy
         id: deploy
-        # A hang fails this step rather than cancelling the job, so Rollback
-        # and Report still run (they skip when a stage was cancelled).
+        # A hang fails this step rather than cancelling the job, so Rollback and Report still run.
         timeout-minutes: 30
         env:
           TARGET: ${{ inputs.target }}
@@ -369,9 +315,6 @@ jobs:
             echo "Deployed \`$VERSION\` to \`$TF_ENVIRONMENT\` (no smoke test)." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # Proves the deployed version is the one serving: `make smoke` with
-  # SMOKE_PHASE=release. Only when the Makefile has the target and the deploy
-  # went through.
   test:
     name: Test
     needs: deploy
@@ -382,8 +325,6 @@ jobs:
       name: ${{ inputs.environment }}
       deployment: false
     outputs:
-      # The Smoke test step's outcome: `failure` means the smoke test itself
-      # failed; anything else on a failed job means the stage's setup did.
       smoked: ${{ steps.smoke.outcome }}
     env: *job-env
     steps:
@@ -397,13 +338,7 @@ jobs:
       - *setup-terraform
       - *azure-login
 
-      # On this runner, after the deploy: a runner's tools don't carry over
-      # from the Deploy stage. A failed install fails the stage, so the
-      # release rolls back as if its smoke test had failed: it is live but
-      # unproven, and the recorded version is the one known to work. Report
-      # tells the two failures apart.
-      # `--with-deps` brings Chromium's apt libraries, which needs the
-      # runner's sudo; smoke.sh itself never installs them.
+      # A failed install rolls the release back as if its smoke test had failed: live but unproven.
       - name: Setup uv for the browser check
         if: inputs.browser-check
         timeout-minutes: 5
@@ -416,8 +351,7 @@ jobs:
 
       - name: Smoke test
         id: smoke
-        # A hang fails this step rather than cancelling the job, so Rollback
-        # and Report still run. Apps take up to 5 minutes each, jobs 10.
+        # Apps take up to 5 minutes each, jobs 10.
         timeout-minutes: 40
         env:
           SMOKE_TARGET: ${{ inputs.smoke-target }}
@@ -425,14 +359,9 @@ jobs:
           VERSION: ${{ inputs.version }}
           TF_ENVIRONMENT: ${{ inputs.environment }}
         run: |
-          # SMOKE_PHASE tells the smoke target which kind of deploy it checks
-          # (Rollback runs it with `rollback`). SMOKE_BROWSER asks
-          # scripts/smoke.sh for its browser check.
           browser=0
           [ "$BROWSER_CHECK" != true ] || browser=1
-          # smoke.sh (v1.30.0+) touches this when its browser check passes. A
-          # smoke target still running an older copy ignores SMOKE_BROWSER, and
-          # without the marker that would look exactly like a passed check.
+          # An older smoke.sh ignores SMOKE_BROWSER; without the marker that would look like a pass.
           export SMOKE_BROWSER_MARKER="$RUNNER_TEMP/smoke-browser-ran"
           rm -f "$SMOKE_BROWSER_MARKER"
           if ! SMOKE_PHASE=release SMOKE_BROWSER="$browser" make "$SMOKE_TARGET" IMAGE_TAG="$VERSION" ENV="$TF_ENVIRONMENT"; then
@@ -444,13 +373,7 @@ jobs:
           fi
           echo "Smoke-tested \`$VERSION\` on \`$TF_ENVIRONMENT\`." >> "$GITHUB_STEP_SUMMARY"
 
-  # Redeploys and smoke-tests (SMOKE_PHASE=rollback) the version recorded
-  # before the deploy, when `make deploy` ran and failed or the smoke test
-  # failed. Skipped when there is nothing to return to: no smoke target, no
-  # recorded tag, the same tag, or `rollback: false`. Not after a check that
-  # failed before `make deploy` ran, since nothing changed. The run is
-  # already red from the failed stage, so the deploy-failed issue opens
-  # either way; this decides what it says.
+  # Not after a check that failed before `make deploy` ran, since nothing changed.
   rollback:
     name: Rollback
     needs: [deploy, test]
@@ -467,15 +390,11 @@ jobs:
       name: ${{ inputs.environment }}
       deployment: false
     outputs:
-      # The Roll back step's outcome: anything but `success` or `failure` on a
-      # failed job means setup failed and nothing was redeployed.
       rolled: ${{ steps.rollback.outcome }}
     env: *job-env
     steps:
       - *harden-runner
       - *check-azure-settings
-      # The release's checkout, as before the split: its Makefile deploys
-      # the recorded tag.
       - *checkout
       - *detect-mise
       - *setup-mise
@@ -486,7 +405,6 @@ jobs:
 
       - name: Roll back
         id: rollback
-        # Deploy and smoke test again, so the Deploy and Test stages' limits.
         timeout-minutes: 60
         env:
           TARGET: ${{ inputs.target }}
@@ -496,11 +414,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           TF_ENVIRONMENT: ${{ inputs.environment }}
         run: |
-          # On a rollback the smoke target can skip what the old image may
-          # predate or what costs time while the environment is down (a
-          # selfcheck run of each job, say): that image has already run here.
-          # scripts/smoke.sh skips its browser check on a rollback itself, so
-          # this runner needs no Chromium.
+          # The old image has already run here, so the smoke target can skip slow checks.
           browser=0
           [ "$BROWSER_CHECK" != true ] || browser=1
           echo "Rolling back $TF_ENVIRONMENT from $VERSION to $PREVIOUS."
@@ -514,10 +428,7 @@ jobs:
             exit 1
           fi
 
-  # Reads the stages' results into one outcome, then closes the pending
-  # issue, opens or closes the deploy-failed one, and records the event. Runs
-  # whatever the stages did, unless one was cancelled (a person's cancel, or a
-  # job limit), as the old single job's reporting steps skipped on cancelled.
+  # Skipped if a stage was cancelled, as the old single job's reporting was.
   report:
     name: Report
     needs: [deploy, test, rollback]
@@ -534,10 +445,6 @@ jobs:
     steps:
       - *harden-runner
 
-      # `result` is the Deployments_CL Outcome. `cause` says which stage
-      # failed and `outcome` what became of the rollback, for the
-      # deploy-failed issue. Runs even if a step above failed, as do the
-      # reporting steps below.
       - name: Work out the outcome
         id: outcome
         if: ${{ !cancelled() }}
@@ -592,16 +499,12 @@ jobs:
 
           if [ "$result" != success ] && [ "$result" != untested ]; then
             echo "Deploying \`$VERSION\` to \`$TF_ENVIRONMENT\` failed ($cause)${outcome:+, and $outcome}." >> "$GITHUB_STEP_SUMMARY"
-            # Re-run failed jobs would re-run only Test, Rollback and
-            # Report: never the Deploy stage, so it can't land the release.
+            # Re-running failed jobs never re-runs the Deploy stage, so it can't land the release.
             echo "Once the cause is fixed, redeploy by running **$WORKFLOW** (*Run workflow*) with version \`$VERSION\`. *Re-run failed jobs* can't land it: it skips the Deploy stage." >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "Outcome: $result${cause:+ ($cause)}${outcome:+, $outcome}"
           printf 'result=%s\ncause=%s\noutcome=%s\n' "$result" "$cause" "$outcome" >> "$GITHUB_OUTPUT"
 
-      # For the deploy event's commit: the checkout is the released tag, so
-      # HEAD is the commit that went live. If it fails, the event step still
-      # runs and records no commit.
       - *checkout
 
       - name: Close the pending deploy issue
@@ -619,9 +522,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           VERSION: ${{ inputs.version }}
         run: |
-          # A newer release may have moved the hold while this deployed, and
-          # this deploy doesn't resolve that one. So close only if the issue
-          # still holds the tag the gate checked.
+          # A newer release may have moved the hold, so close only if the issue still holds this tag.
           if ! current="$(gh issue view "$NUMBER" -R "$REPOSITORY" --json body \
             --jq '(.body | capture("<!-- version:(?<v>[^ ]+) -->").v) // ""')"; then
             echo "Couldn't re-read #$NUMBER, so it stays open." >> "$GITHUB_STEP_SUMMARY"
@@ -631,16 +532,9 @@ jobs:
             echo "#$NUMBER no longer holds \`$HELD\` (a newer release moved it), so it stays open." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # NOTE says how the deployed tag relates to the held one when they
-          # differ: it contains it, or what it leaves undeployed.
           gh issue close "$NUMBER" -R "$REPOSITORY" --comment "Deployed: $RUN_URL (\`$VERSION\`).${NOTE:+ $NOTE}" > /dev/null
 
-      # A failed deploy opens an issue, because GitHub emails a failed run only
-      # to whoever triggered it, and most of these are triggered by
-      # Renovate's auto-merge, so nobody would hear. The issue @-mentions the
-      # repo owner. Needs the caller to grant `issues: write`; without it this
-      # warns and the job's result is unchanged. A rolled-back deploy is a
-      # failure here too.
+      # GitHub emails a failed run only to whoever triggered it, usually Renovate, so nobody would hear.
       - name: Report the outcome as an issue
         if: ${{ !cancelled() && steps.outcome.outputs.result != '' }}
         timeout-minutes: 2
@@ -659,9 +553,6 @@ jobs:
           ROLLBACK_OUTCOME: ${{ steps.outcome.outputs.outcome }}
           WORKFLOW: ${{ inputs.run-workflow }}
         run: |
-          # One open issue per workflow, environment (and directory), found
-          # by the hidden marker in its body. A repeat failure comments on it;
-          # the next success closes it.
           label=deploy-failed
           existing="$(gh issue list -R "$REPOSITORY" --label "$label" --state open \
             --json number,body --jq ".[] | select(.body | contains(\"$MARKER\")) | .number" | head -1)"
@@ -681,9 +572,7 @@ jobs:
             gh issue close "$existing" -R "$REPOSITORY" --comment "Recovered: $RUN_URL (\`$REF\`)" > /dev/null
           fi
 
-      # Only for the event post, so only when there is somewhere to post.
-      # Written out rather than aliased: GitHub doesn't support YAML merge
-      # keys, so an alias can't add this step's `if`.
+      # Not an alias: GitHub doesn't support YAML merge keys, so an alias can't add this `if`.
       - name: Azure login
         if: >-
           !cancelled() && steps.outcome.outputs.result != ''
@@ -695,12 +584,7 @@ jobs:
           tenant-id: ${{ env.ARM_TENANT_ID }}
           subscription-id: ${{ env.ARM_SUBSCRIPTION_ID }}
 
-      # One row in the platform's Deployments_CL per run, success or not, so
-      # deploy history is queryable rather than living only in step summaries.
-      # Runs last, after the issue step, so a failed post can't change what
-      # that step reports about the deploy itself. A failed post fails the
-      # job loudly rather than leaving a silent gap in the history: the
-      # stages may all be green, so the red job is the whole signal.
+      # Last, so a failed post can't change what the issue says; it fails loudly rather than leaving a gap.
       - name: Record the deploy event
         if: ${{ !cancelled() && steps.outcome.outputs.result != '' }}
         timeout-minutes: 3
@@ -725,19 +609,8 @@ jobs:
           repo="${REPOSITORY#*/}"
           outcome="${RESULT:-failed}"
 
-          # HEAD is the released commit. Renovate's auto-merges are authored by
-          # its bot; anything else was a person. Lead time runs from that
-          # commit to now.
-          #
-          # A run started by hand (cd-publish's workflow_dispatch) redeploys an
-          # existing tag: its commit's author didn't trigger it and its commit
-          # time says nothing about lead time, so it is a `redeploy` with no
-          # lead time rather than skewing either. Unless it resolves a hold
-          # (RESOLVES): the held tag, a later one containing it, or an earlier
-          # one with only Renovate's updates after it. That is a person
-          # choosing when held work goes live, so it is `manual` whoever
-          # authored the tag's commit, and the hold counts towards its lead
-          # time, from that commit.
+          # A run by hand is a `redeploy` with no lead time, unless it resolves a hold: then a person chose
+          # when held work went live, so it is `manual` and the hold counts towards its lead time.
           sha="" trigger="manual" lead=""
           if sha="$(git rev-parse HEAD 2>/dev/null)"; then
             if [ "$EVENT" = "workflow_dispatch" ] && [ -z "$RESOLVES" ]; then
