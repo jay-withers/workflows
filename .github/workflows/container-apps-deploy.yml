@@ -8,8 +8,9 @@ name: Container Apps deploy
 #
 # Only Renovate's merges deploy themselves; a person's release opens a `deploy-pending`
 # issue and goes live when they run the caller by hand. `deploy-on-merge: all` turns
-# the hold off. To redeploy after a failure, run the caller with the tag: "Re-run
-# failed jobs" never re-runs the Deploy stage.
+# the hold off. A person's release whose commit type is in `skip-types` (docs, chores)
+# neither deploys nor holds: it goes live with the next release. To redeploy after a
+# failure, run the caller with the tag: "Re-run failed jobs" never re-runs the Deploy stage.
 
 on:
   workflow_call:
@@ -78,6 +79,15 @@ on:
           held as a `deploy-pending` issue) or `all`.
         type: string
         default: renovate
+      skip-types:
+        description: >-
+          Conventional Commit types, space-separated, whose release needs no
+          deploy when a person authored it: it neither deploys nor opens a
+          `deploy-pending` issue, and goes live with the next release.
+          Renovate's commits, a `(deps)` scope and a breaking `!` never skip,
+          nor does a release with a major update. Empty turns this off.
+        type: string
+        default: docs style test ci chore
       run-workflow:
         description: >-
           The caller's workflow to run by hand to deploy a held release or
@@ -306,6 +316,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           MAJORS: ${{ steps.majors.outputs.found }}
           MAJORS_RANGE: ${{ steps.majors.outputs.range }}
+          SKIP_TYPES: ${{ inputs.skip-types }}
           NUMBER: ${{ steps.pending.outputs.number }}
           HELD: ${{ steps.pending.outputs.held }}
           HELD_TAG: ${{ steps.pending.outputs.held-tag }}
@@ -317,6 +328,19 @@ jobs:
             renovate|all) ;;
             *) echo "::error::inputs.deploy-on-merge must be 'renovate' or 'all'."; exit 1 ;;
           esac
+          if ! [[ "$SKIP_TYPES" =~ ^[a-z\ ]*$ ]]; then
+            echo "::error::inputs.skip-types must be lower-case words separated by spaces."
+            exit 1
+          fi
+          skip_re=""
+          for t in $SKIP_TYPES; do skip_re="${skip_re:+$skip_re|}$t"; done
+          # shellcheck disable=SC2016 # '^$a' is a regex that never matches
+          [ -n "$skip_re" ] && skip_re="^($skip_re)(\\([^)]*\\))?: " || skip_re='^$a'
+          # Renovate's, or a person's skip type; a person's own `(deps)` bump still holds.
+          # shellcheck disable=SC2016 # jq, not shell
+          routine='((.commit.author.name // "") | startswith("renovate"))
+            or ((.commit.message // "") | split("\n")[0]
+                | test($skip) and (test("^[a-z]+\\(deps\\)") | not))'
           version="${INPUT_VERSION#refs/tags/}"
           label=deploy-pending
           number="$NUMBER"
@@ -345,13 +369,13 @@ jobs:
                     ;;
                   ahead)
                     # The API lists at most 250 commits; a commit with no author, or a jq error, counts against.
-                    others="$(jq -r 'if .total_commits == (.commits | length)
-                      then [.commits[] | select((.commit.author.name // "") | startswith("renovate") | not)] | length
-                      else "unlisted" end' "$range" 2>/dev/null)" || others="unreadable"
+                    others="$(jq -r --arg skip "$skip_re" "if .total_commits == (.commits | length)
+                      then [.commits[] | select(($routine) | not)] | length
+                      else \"unlisted\" end" "$range" 2>/dev/null)" || others="unreadable"
                     if [ "$others" = 0 ] && [ "$MAJORS_RANGE" = "$version...$held" ] && [ "$MAJORS" != true ]; then
                       prs="$(jq -r '[.commits[].commit.message | split("\n")[0]
                         | capture("\\(#(?<n>[0-9]+)\\)$").n | "#" + .] | join(", ")' "$range" 2>/dev/null)" || prs=""
-                      note="\`$held\` adds only Renovate's routine updates${prs:+ ($prs)}. They go live with the next Renovate release that publishes without a major update, or now if you run $WORKFLOW with \`$held\`."
+                      note="\`$held\` adds only Renovate's routine updates and changes that need no deploy${prs:+ ($prs)}. They go live with the next Renovate release that publishes without a major update, or now if you run $WORKFLOW with \`$held\`."
                       resolve "$note"
                       echo "Deploying \`$version\` resolves #$number: $note" >> "$GITHUB_STEP_SUMMARY"
                     else
@@ -371,6 +395,25 @@ jobs:
           fi
 
           author="$(gh api "repos/$REPOSITORY/commits/$version" --jq .commit.author.name)"
+          # Skip only when every commit since the last release needs no deploy: one built on an
+          # unreleased feat (a failed build, say) carries it. Anything unread falls through to the hold.
+          case "$author" in
+            renovate*) ;;
+            *)
+              if [ "$MAJORS" != true ] && [[ "$MAJORS_RANGE" == *"...$version" ]]; then
+                since="$RUNNER_TEMP/since.json"
+                gh api "repos/$REPOSITORY/compare/$MAJORS_RANGE" > "$since" 2>/dev/null || echo '{}' > "$since"
+                others="$(jq -r --arg skip "$skip_re" "if .total_commits > 0 and .total_commits == (.commits | length)
+                  then [.commits[] | select(($routine) | not)] | length
+                  else \"unlisted\" end" "$since" 2>/dev/null)" || others="unreadable"
+                if [ "$others" = 0 ]; then
+                  echo "deploy=false" >> "$GITHUB_OUTPUT"
+                  echo "\`$version\` needs no deploy (every commit since \`${MAJORS_RANGE%%...*}\` is in skip-types or Renovate's), so it neither deploys nor holds. It goes live with the next release." >> "$GITHUB_STEP_SUMMARY"
+                  exit 0
+                fi
+              fi
+              ;;
+          esac
           reason=""
           if [ "$DEPLOY_ON_MERGE" != all ]; then
             case "$author" in
