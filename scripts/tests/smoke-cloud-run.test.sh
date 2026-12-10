@@ -75,7 +75,7 @@ SH
   cat >"$stub/bin/uv" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >>"$STUB/uv.log"
-cat >/dev/null
+[[ "$*" != *" python - "* ]] || cat >/dev/null
 SH
   printf '#!/bin/sh\n' >"$stub/bin/sleep"
   chmod +x "$stub/bin/"*
