@@ -25,7 +25,7 @@ is `docs/delivery.md` in `jay-withers/factory`.
   terraform.yml               credential-free init + validate (+ terraform test)
   terraform-deploy.yml        OIDC plan, optional apply, drift check, pending/failed issues
   terraform-unlock.yml        manual force-unlock of a stuck state lock
-  container-apps-deploy.yml   gate, then the stages below under one per-repo/env deploy lock
+  container-apps-deploy.yml   gate, then the stages below under one per-repo/env deploy lock; `cloud: gcp` deploys to Cloud Run
   container-apps-deploy-stages.yml  internal: Deploy (provenance, make deploy), Test (make smoke), Rollback, Report (issues, Deployments_CL row) jobs
   docker.yml                  build, optional push, Trivy, provenance + SBOM attestations, image Python, Node and .NET vs mise.toml
   pre-commit.yml              pre-commit run --all-files (optional Terraform toolchain)
@@ -43,10 +43,13 @@ tests/dotnet/                 the sample solution _self_ci.yml runs dotnet.yml a
 tests/terraform/              the sample module _self_ci.yml runs terraform.yml against
 scripts/
   smoke.sh                    the post-deploy smoke test every app's `make smoke` fetches at its pinned SHA
+  smoke-cloud-run.sh          the same for Cloud Run (`cloud: gcp`): services and jobs via gcloud
+  tests/                      the scripts' tests, with stub gcloud, curl and uv on PATH (`make test`, and a pre-commit hook)
 ```
 
-`scripts/smoke.sh` is consumed at the commit each caller pins
-`container-apps-deploy.yml` to, so it follows the same rules as a workflow:
+`scripts/smoke.sh` and `scripts/smoke-cloud-run.sh` are consumed at the
+commit each caller pins `container-apps-deploy.yml` to, so they follow the
+same rules as a workflow:
 stay backward compatible, and gate new behaviour behind an environment
 variable that defaults to today's (as `SMOKE_BROWSER` does).
 
@@ -161,9 +164,12 @@ Read it before changing the workflow, and keep it current.
 
 ## Verifying a change
 
-There is no test suite, apart from `tests/go`, `tests/node`, `tests/dotnet`
-and `tests/terraform`, the samples that `_self_ci.yml` runs `go.yml`,
-`node.yml`, `dotnet.yml` and `terraform.yml` against on every PR. Before opening a PR:
+The workflows have no test suite, apart from `tests/go`, `tests/node`,
+`tests/dotnet` and `tests/terraform`, the samples that `_self_ci.yml` runs
+`go.yml`, `node.yml`, `dotnet.yml` and `terraform.yml` against on every PR.
+`scripts/smoke-cloud-run.sh` has tests in `scripts/tests/` (`make test`; the
+`script-tests` pre-commit hook runs them in CI); `scripts/smoke.sh` has none
+yet. Before opening a PR:
 
 - `make pre-commit` runs every hook, including actionlint, shellcheck on the
   inline scripts, and gitleaks. `make lint` runs actionlint alone.
@@ -178,6 +184,7 @@ and `tests/terraform`, the samples that `_self_ci.yml` runs `go.yml`,
 ```bash
 make install      # install mise tools (mise.toml) and the git hooks
 make lint         # actionlint (falls back to docker if not installed)
+make test         # the scripts' tests
 make pre-commit   # run all pre-commit hooks against the full repo
 ```
 

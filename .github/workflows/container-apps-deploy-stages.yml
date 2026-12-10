@@ -40,6 +40,18 @@ on:
         description: Redeploy the recorded version when the deploy or smoke test fails.
         type: boolean
         default: true
+      cloud:
+        description: "`azure` or `gcp`: which cloud the jobs sign in to."
+        type: string
+        default: azure
+      workload-identity-provider:
+        description: "With `cloud: gcp`, overrides the environment's GCP_WORKLOAD_IDENTITY_PROVIDER variable."
+        type: string
+        default: ""
+      service-account:
+        description: "With `cloud: gcp`, overrides the environment's GCP_SERVICE_ACCOUNT variable."
+        type: string
+        default: ""
       client-id:
         description: Overrides the environment's AZURE_CLIENT_ID variable.
         type: string
@@ -85,7 +97,7 @@ jobs:
   deploy:
     name: Deploy
     runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: 85 # above the sum of its steps' limits (79)
+    timeout-minutes: 95 # above the sum of its steps' limits (90)
     environment: ${{ inputs.environment }}
     # No permissions block: the jobs inherit the caller's grant.
     outputs:
@@ -177,6 +189,7 @@ jobs:
 
       - &check-azure-settings
         name: Check Azure settings
+        if: inputs.cloud == 'azure'
         timeout-minutes: 1
         env:
           INPUT_ENVIRONMENT: ${{ inputs.environment }}
@@ -187,6 +200,25 @@ jobs:
               exit 1
             fi
           done
+
+      # Also refuses a cloud that is neither, which would otherwise skip both logins.
+      - &check-gcp-settings
+        name: Check GCP settings
+        if: inputs.cloud != 'azure'
+        timeout-minutes: 1
+        env:
+          CLOUD: ${{ inputs.cloud }}
+          PROVIDER: ${{ inputs.workload-identity-provider || vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          INPUT_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          if [ "$CLOUD" != gcp ]; then
+            echo "::error::cloud must be azure or gcp, not '$CLOUD'."
+            exit 1
+          fi
+          if [ -z "$PROVIDER" ]; then
+            echo "::error::GCP_WORKLOAD_IDENTITY_PROVIDER is empty. Set it as a variable on the '$INPUT_ENVIRONMENT' environment, or pass workload-identity-provider."
+            exit 1
+          fi
 
       - &checkout
         name: Checkout
@@ -253,12 +285,29 @@ jobs:
 
       - &azure-login
         name: Azure login
+        if: inputs.cloud == 'azure'
         timeout-minutes: 5
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ env.ARM_CLIENT_ID }}
           tenant-id: ${{ env.ARM_TENANT_ID }}
           subscription-id: ${{ env.ARM_SUBSCRIPTION_ID }}
+
+      # After checkout, which would remove the credentials file the action writes.
+      - &gcp-auth
+        name: Authenticate to Google Cloud
+        if: inputs.cloud == 'gcp'
+        timeout-minutes: 5
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ inputs.workload-identity-provider || vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ inputs.service-account || vars.GCP_SERVICE_ACCOUNT }}
+
+      - &setup-gcloud
+        name: Setup gcloud
+        if: inputs.cloud == 'gcp'
+        timeout-minutes: 5
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
       - name: Check for a smoke test
         id: smoke
@@ -320,7 +369,7 @@ jobs:
     needs: deploy
     if: needs.deploy.outputs.smoke == 'true'
     runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: 90 # above the sum of its steps' limits (86)
+    timeout-minutes: 100 # above the sum of its steps' limits (97)
     environment:
       name: ${{ inputs.environment }}
       deployment: false
@@ -330,6 +379,7 @@ jobs:
     steps:
       - *harden-runner
       - *check-azure-settings
+      - *check-gcp-settings
       - *checkout
       - *detect-mise
       - *setup-mise
@@ -337,6 +387,8 @@ jobs:
       - *resolve-terraform-version
       - *setup-terraform
       - *azure-login
+      - *gcp-auth
+      - *setup-gcloud
 
       # A failed install rolls the release back as if its smoke test had failed: live but unproven.
       - name: Setup uv for the browser check
@@ -408,7 +460,7 @@ jobs:
       && needs.deploy.outputs.previous != inputs.version
       && (needs.deploy.outputs.deployed == 'failure' || needs.test.result == 'failure')
     runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: 95 # above the sum of its steps' limits (91)
+    timeout-minutes: 105 # above the sum of its steps' limits (102)
     environment:
       name: ${{ inputs.environment }}
       deployment: false
@@ -418,6 +470,7 @@ jobs:
     steps:
       - *harden-runner
       - *check-azure-settings
+      - *check-gcp-settings
       - *checkout
       - *detect-mise
       - *setup-mise
@@ -425,6 +478,8 @@ jobs:
       - *resolve-terraform-version
       - *setup-terraform
       - *azure-login
+      - *gcp-auth
+      - *setup-gcloud
 
       - name: Roll back
         id: rollback
@@ -598,7 +653,7 @@ jobs:
       # Not an alias: GitHub doesn't support YAML merge keys, so an alias can't add this `if`.
       - name: Azure login
         if: >-
-          !cancelled() && steps.outcome.outputs.result != ''
+          !cancelled() && steps.outcome.outputs.result != '' && inputs.cloud == 'azure'
           && vars.EVENTS_INGESTION_ENDPOINT != '' && vars.EVENTS_DCR_IMMUTABLE_ID != ''
         timeout-minutes: 5
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
@@ -623,7 +678,13 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           EVENT: ${{ github.event_name }}
           RESOLVES: ${{ inputs.resolves }}
+          CLOUD: ${{ inputs.cloud }}
         run: |
+          # The event table is Azure's; elsewhere the summary and the issue are the record.
+          if [ "$CLOUD" != azure ]; then
+            echo "::notice::Deploy events are recorded in Azure's Deployments_CL, so a $CLOUD deploy records none."
+            exit 0
+          fi
           if [ -z "$ENDPOINT" ] || [ -z "$DCR_ID" ]; then
             echo "::notice::EVENTS_INGESTION_ENDPOINT or EVENTS_DCR_IMMUTABLE_ID is not set on the '$TF_ENVIRONMENT' environment, so this deploy is not recorded."
             exit 0

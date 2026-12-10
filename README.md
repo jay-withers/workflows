@@ -27,8 +27,8 @@ reporting steps: an image build 60 (job 75),
 Terraform plan 30 and apply 90 (job 150). A hang there still opens its
 `deploy-failed`, `build-failed` or Terraform failure issue. Container Apps
 deploy's stages (v1.42.0+) go further: every step has a limit, and each
-job's is above the sum of its steps' (Deploy 85, with `make deploy` 30;
-Test 90, with the smoke test 40; Rollback 95, with the redeploy 60; Report
+job's is above the sum of its steps' (Deploy 95, with `make deploy` 30;
+Test 100, with the smoke test 40; Rollback 105, with the redeploy 60; Report
 25), so a hang anywhere, setup included, fails a step and Rollback and
 Report still run.
 
@@ -277,6 +277,8 @@ Rolls a published image tag onto a repo's Azure Container Apps workloads by runn
 
 Authentication is the same as [Terraform deploy](#terraform-deploy): each job that touches Azure runs in the GitHub environment named by `environment`, reads `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` from its variables, and its OIDC subject is `<repo prefix>:environment:<environment>`. The identity needs whatever `make deploy` touches, typically Contributor on the app's resource group plus read access to the Terraform state.
 
+**Google Cloud Run** (v1.44.0+): with `cloud: gcp` each job signs in as [Terraform deploy](#terraform-deploy)'s does with `cloud: gcp`, through Workload Identity Federation from the environment's `GCP_WORKLOAD_IDENTITY_PROVIDER` and, optionally, `GCP_SERVICE_ACCOUNT` (or the matching inputs), then installs gcloud ([`setup-gcloud`](https://github.com/google-github-actions/setup-gcloud)) in place of the `az` login. The `make deploy`, `make deployed-tag` and `make smoke` targets are the caller's as before, written against `gcloud run`; use [`scripts/smoke-cloud-run.sh`](scripts/smoke-cloud-run.sh) for the smoke test. The identity needs whatever those targets touch, typically `roles/run.developer` on the project, `roles/iam.serviceAccountUser` on the runtime service accounts and read access to the Terraform state. The gate, the provenance check and the `deploy-pending` and `deploy-failed` issues work as on Azure. The deploy event is Azure's (`Deployments_CL`), so a `gcp` deploy records none and says so in a notice. `google-github-actions/auth` writes its credentials to a `gha-creds-*.json` file in the workspace, so a caller must list `gha-creds-*.json` in its `.gitignore` and `.dockerignore`, or a `make deploy` that commits or builds from the checkout could carry it along. <!-- docs-check: ignore -->
+
 ```yaml
 # Deploy after publishing (the caller's cd-publish)
 run-name: ${{ inputs.version }}
@@ -301,8 +303,8 @@ jobs:
 The deploy runs as separate jobs (v1.42.0+), so the run's graph shows where it stopped, shown as `deploy / Deploy / <stage>`. The deploy and stage job names carry no environment (v1.42.1+): GitHub leaves a skipped job's name unevaluated, so `Rollback (${{ inputs.environment }})` showed literally on every good run, and the outer `Deploy (…)` on every held release. `Gate (dev)` still names it, since the gate always runs:
 
 - **Deploy** checks provenance, records the live tag and runs `make deploy`.
-- **Test** runs `make smoke` against the new version. Skipped when the Makefile has no smoke target, or the deploy failed. Any failure here rolls back, its setup's included (the release is live but unproven), and the summary and issue say whether the smoke test itself failed or the stage failed before it ran.
-- **Rollback** redeploys and smoke-tests the recorded tag. Runs only when `make deploy` ran and failed or the smoke test failed, `rollback` is on and there is a different tag to return to; skipped otherwise.
+- **Test** runs `make smoke` against the new version. Skipped when the Makefile has no smoke target, or the deploy failed. Any failure here rolls back, its setup's included (the release is live but unproven), and the summary and issue say whether the smoke test itself failed or the stage failed before it ran. <!-- docs-check: ignore -->
+- **Rollback** redeploys and smoke-tests the recorded tag. Runs only when `make deploy` ran and failed or the smoke test failed, `rollback` is on and there is a different tag to return to; skipped otherwise. <!-- docs-check: ignore -->
 - **Report** closes the `deploy-pending` issue, opens or closes the `deploy-failed` one and records the deploy event, from the other stages' results. Its reporting steps run even if one before them fails.
 
 To redeploy after a failure, run cd-publish by hand with the tag. *Re-run failed jobs* re-runs only the stages that failed and those after them, never Deploy, so it can't land the release: after a failed smoke test and a good rollback it would smoke-test the release against the rolled-back version and roll back again.
@@ -320,6 +322,9 @@ They live in [`container-apps-deploy-stages.yml`](.github/workflows/container-ap
 | `live-target` | `deployed-tag` | Make target printing the live image tag (last line of stdout), recorded before the deploy as the rollback version |
 | `browser-check` | `false` | (v1.30.0+) Installs uv and Chromium (in the Test stage since v1.42.0), then passes `SMOKE_BROWSER=1` to the smoke target, so `scripts/smoke.sh` also loads each app's home page in Chromium: a 200 with no console error (a failed favicon load aside), or the release rolls back. Unauthenticated; skipped on a rollback. Warns if the smoke target ran no browser check (an old copy of smoke.sh). Chromium's system libraries come from apt, with retries and a 30s request timeout, only if it won't render a page without them (v1.43.1+; the runner's Chrome normally brings them) |
 | `rollback` | `true` | On a failed deploy or smoke test, redeploy the recorded version. The run still fails |
+| `cloud` | `azure` | `gcp` (v1.44.0+) signs in to Google Cloud through Workload Identity Federation and installs gcloud instead of logging in to Azure, and records no deploy event |
+| `workload-identity-provider` | `""` | With `cloud: gcp`, overrides the environment's `GCP_WORKLOAD_IDENTITY_PROVIDER` |
+| `service-account` | `""` | With `cloud: gcp`, overrides the environment's `GCP_SERVICE_ACCOUNT`. Neither set uses the federated identity directly |
 | `client-id` | `""` | Overrides the environment's `AZURE_CLIENT_ID` |
 | `tenant-id` | `""` | Overrides the environment's `AZURE_TENANT_ID` |
 | `subscription-id` | `""` | Overrides the environment's `AZURE_SUBSCRIPTION_ID` |
@@ -332,7 +337,7 @@ They live in [`container-apps-deploy-stages.yml`](.github/workflows/container-ap
 
 Notes:
 
-- **Provenance is checked before anything changes**, when `verify-images` is set: `gh attestation verify oci://<image>:<version> --bundle-from-oci --repo <this repo> --signer-workflow <owner>/workflows/.github/workflows/docker.yml`. A tag can be moved by anyone with package write; the attestation is signed over the digest by the workflow that built it. The bundle is read from the registry, so the caller grants nothing extra. A failure fails the run before `make deploy`, so it opens a `deploy-failed` issue and records `failed`. A rollback isn't checked, since its image may predate attestations. Needs the images published by `docker.yml` with `attest` on.
+- **Provenance is checked before anything changes**, when `verify-images` is set: `gh attestation verify oci://<image>:<version> --bundle-from-oci --repo <this repo> --signer-workflow <owner>/workflows/.github/workflows/docker.yml`. A tag can be moved by anyone with package write; the attestation is signed over the digest by the workflow that built it. The bundle is read from the registry, so the caller grants nothing extra. A failure fails the run before `make deploy`, so it opens a `deploy-failed` issue and records `failed`. A rollback isn't checked, since its image may predate attestations. Needs the images published by `docker.yml` with `attest` on. <!-- docs-check: ignore -->
 - Every deploy job starts with [harden-runner](https://github.com/step-security/harden-runner) in **audit** mode (as does Terraform deploy's): it logs every outbound connection without blocking any, as the inventory for an allow-list later.
 
 - The calling job must grant `id-token: write` and `contents: read`. When `cd-publish` is itself called from `cd-tag`, `cd-tag`'s calling job must grant `id-token: write` too: a called workflow never holds more than its caller.
@@ -356,6 +361,15 @@ Notes:
     	curl -fsSL --retry 3 -o "$$script" "$(SMOKE_SH_URL)" || { echo "smoke: can't fetch $(SMOKE_SH_URL)" >&2; exit 1; }; \
     	bash "$$script" $(IMAGE_TAG) <resource-group> <image-without-tag> app:<name> job:<name>
     ```
+
+    On Cloud Run (`cloud: gcp`, v1.44.0+) fetch [`scripts/smoke-cloud-run.sh`](scripts/smoke-cloud-run.sh) the same way and call it with the service's health and readiness paths, which are required (Cloud Run's front end reserves some paths ending in `z`, so `/healthz` and `/readyz` may never reach the app):
+
+    ```make
+    	SMOKE_HEALTH_PATH=/health SMOKE_READY_PATH=/ready \
+    	bash "$$script" $(IMAGE_TAG) <project> <region> <image-without-tag> service:<name> job:<name>
+    ```
+
+    It reads each service's image and URL from `gcloud run services describe --format=json`, polls `<url>$SMOKE_HEALTH_PATH` and `<url>$SMOKE_READY_PATH` as smoke.sh polls `/healthz` and `/readyz`, and checks each job's image with `gcloud run jobs describe`. It then starts a selfcheck of every job (`gcloud run jobs execute <job> --args=selfcheck --tasks=1 --task-timeout=<SMOKE_JOB_TIMEOUT>s --async`; Cloud Run's `--args` keeps the job's env and secrets) and polls them all under one `SMOKE_JOB_TIMEOUT` deadline (default 600 seconds), failing on the first that fails or outlasts it. The service must answer unauthenticated requests on its `run.app` URL. `SMOKE_PHASE`, `SMOKE_BROWSER`, `SMOKE_TIMEOUT` and `SMOKE_PLAYWRIGHT_VERSION` mean what they do for smoke.sh.
 
     With `SMOKE_BROWSER=1` (`browser-check: true`) it also loads each app's `/` in Chromium (Playwright, pinned in this workflow and in the script, both bumped by Renovate) once `/readyz` passes, and fails on anything but a 200 or on any console error. For a passcode-gated app that is the login page under the real deployed headers, so a broken template or a CSP block rolls back. It never signs in, so no app secret reaches CI.
   - Rolling back redeploys an image, nothing else. A release whose data or schema change the previous version can't read must not rely on it.
@@ -876,7 +890,8 @@ Tools are pinned in [`mise.toml`](mise.toml): set up a machine once with [jay-wi
 ```sh
 make install     # install mise tools (mise.toml) and the pre-commit git hook
 make lint        # actionlint (falls back to docker if not installed)
-make pre-commit  # run all pre-commit hooks against the full repo
+make test        # the scripts' tests (stub gcloud, curl and uv on PATH)
+make pre-commit  # run all pre-commit hooks against the full repo, the scripts' tests included
 ```
 
 The same hooks run in CI via the repo's own [pre-commit workflow](.github/workflows/pre-commit.yml).
