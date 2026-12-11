@@ -515,7 +515,7 @@ jobs:
       && github.event_name != 'pull_request'
       && !contains(needs.*.result, 'cancelled')
     runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: 25 # above the sum of its steps' limits (20)
+    timeout-minutes: 35 # above the sum of its steps' limits (30)
     environment:
       name: ${{ inputs.environment }}
       deployment: false
@@ -662,10 +662,31 @@ jobs:
           tenant-id: ${{ env.ARM_TENANT_ID }}
           subscription-id: ${{ env.ARM_SUBSCRIPTION_ID }}
 
-      # Last, so a failed post can't change what the issue says; it fails loudly rather than leaving a gap.
+      # Not aliases of the Deploy stage's: these need their own `if`, and a failure only warns.
+      - name: Authenticate to Google Cloud for the event
+        id: gcp-event-auth
+        if: >-
+          !cancelled() && steps.outcome.outputs.result != '' && inputs.cloud == 'gcp'
+          && vars.GCP_EVENTS_PROJECT != ''
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ inputs.workload-identity-provider || vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ inputs.service-account || vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Setup gcloud for the event
+        if: ${{ !cancelled() && steps.gcp-event-auth.outcome == 'success' }}
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      # Last, so a failed post can't change what the issue says. On Azure it fails loudly
+      # rather than leaving a gap; on Google Cloud it only warns.
       - name: Record the deploy event
         if: ${{ !cancelled() && steps.outcome.outputs.result != '' }}
         timeout-minutes: 3
+        continue-on-error: ${{ inputs.cloud == 'gcp' }}
         env:
           ENDPOINT: ${{ vars.EVENTS_INGESTION_ENDPOINT }}
           DCR_ID: ${{ vars.EVENTS_DCR_IMMUTABLE_ID }}
@@ -679,13 +700,13 @@ jobs:
           EVENT: ${{ github.event_name }}
           RESOLVES: ${{ inputs.resolves }}
           CLOUD: ${{ inputs.cloud }}
+          GCP_EVENTS_PROJECT: ${{ vars.GCP_EVENTS_PROJECT }}
         run: |
-          # The event table is Azure's; elsewhere the summary and the issue are the record.
-          if [ "$CLOUD" != azure ]; then
-            echo "::notice::Deploy events are recorded in Azure's Deployments_CL, so a $CLOUD deploy records none."
+          if [ "$CLOUD" = gcp ] && [ -z "$GCP_EVENTS_PROJECT" ]; then
+            echo "::notice::GCP_EVENTS_PROJECT is not set on the '$TF_ENVIRONMENT' environment, so this deploy is not recorded."
             exit 0
           fi
-          if [ -z "$ENDPOINT" ] || [ -z "$DCR_ID" ]; then
+          if [ "$CLOUD" = azure ] && { [ -z "$ENDPOINT" ] || [ -z "$DCR_ID" ]; }; then
             echo "::notice::EVENTS_INGESTION_ENDPOINT or EVENTS_DCR_IMMUTABLE_ID is not set on the '$TF_ENVIRONMENT' environment, so this deploy is not recorded."
             exit 0
           fi
@@ -726,6 +747,16 @@ jobs:
                Trigger: $trigger, CommitSha: $sha, RunUrl: $run,
                LeadTimeSec: ($lead | if . == "" then null else tonumber end)}]')"
           echo "$row"
+
+          if [ "$CLOUD" = gcp ]; then
+            if gcloud logging write deployments "$(jq -c '.[0]' <<< "$row")" \
+              --payload-type=json --project="$GCP_EVENTS_PROJECT"; then
+              echo "Recorded \`$outcome\` for \`$VERSION\` in $GCP_EVENTS_PROJECT's deployments log." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::Couldn't write the deploy event to $GCP_EVENTS_PROJECT, so this deploy is not recorded."
+            fi
+            exit 0
+          fi
 
           if ! token="$(az account get-access-token --resource https://monitor.azure.com --query accessToken -o tsv)"; then
             echo "::error::No Azure token to record the deploy event with (did Azure login succeed?)."
