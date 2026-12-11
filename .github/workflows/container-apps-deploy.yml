@@ -66,7 +66,8 @@ on:
           OIDC from the environment's AZURE_* variables; `gcp` (v1.44.0+)
           exchanges the same GitHub OIDC token for Google credentials through
           Workload Identity Federation, from its GCP_* variables, and installs
-          gcloud. The deploy event is Azure's, so `gcp` records none.
+          gcloud. `gcp` writes the deploy event to the `deployments` log of
+          the project in GCP_EVENTS_PROJECT, if set.
         type: string
         default: azure
       workload-identity-provider:
