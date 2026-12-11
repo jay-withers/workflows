@@ -686,6 +686,7 @@ jobs:
       - name: Record the deploy event
         if: ${{ !cancelled() && steps.outcome.outputs.result != '' }}
         timeout-minutes: 3
+        continue-on-error: ${{ inputs.cloud == 'gcp' }}
         env:
           ENDPOINT: ${{ vars.EVENTS_INGESTION_ENDPOINT }}
           DCR_ID: ${{ vars.EVENTS_DCR_IMMUTABLE_ID }}
