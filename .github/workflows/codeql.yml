@@ -45,7 +45,7 @@ jobs:
       # Go only: CodeQL extracts Go from a build, with the Go mise.toml pins.
       - name: Setup mise
         if: matrix.language == 'go'
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
 
       - name: Put mise's Go first on PATH
         if: matrix.language == 'go'
@@ -58,7 +58,7 @@ jobs:
           echo "GOTOOLCHAIN=local" >> "$GITHUB_ENV"
 
       - name: Initialise CodeQL
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: ${{ matrix.language }}
           # `none` reads source without building it; Go has no such mode.
@@ -67,6 +67,6 @@ jobs:
 
       # Separate categories, so one language's run doesn't close another's alerts.
       - name: Analyse
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: /language:${{ matrix.language }}
