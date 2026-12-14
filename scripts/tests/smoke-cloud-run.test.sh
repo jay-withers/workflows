@@ -326,7 +326,11 @@ test_browser_check_loads_the_home_page() {
   setup
   healthy
   SMOKE_BROWSER=1 SMOKE_BROWSER_MARKER="$stub/marker" run v1.2.0 proj europe-west1 "$image" service:web || return 1
-  grep -q "playwright==1.65.3 playwright install chromium" "$stub/uv.log" &&
+  local pinned
+  # shellcheck disable=SC2016 # a literal ${...} in the sed pattern
+  pinned="$(sed -n 's/^playwright_version="${SMOKE_PLAYWRIGHT_VERSION:-\(.*\)}"$/\1/p' "$(dirname "${BASH_SOURCE[0]}")/../smoke-cloud-run.sh")"
+  [[ -n "$pinned" ]] || return 1
+  grep -q "playwright==$pinned playwright install chromium" "$stub/uv.log" &&
     grep -q "https://web-abc.a.run.app/" "$stub/uv.log" &&
     [[ -e "$stub/marker" ]]
 }

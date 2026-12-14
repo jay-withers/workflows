@@ -146,7 +146,7 @@ jobs:
           case "$INPUT_VERSION" in
             refs/tags/*) ;;
             v[0-9]*)
-              if ! printf '%s' "$INPUT_VERSION" | grep -Eq '^v[0-9]+(\.[0-9]+){1,2}([.-][0-9A-Za-z._-]+)?$'; then
+              if ! grep -Eq '^v[0-9]+(\.[0-9]+){1,2}([.-][0-9A-Za-z._-]+)?$' <<<"$INPUT_VERSION"; then
                 echo "::error::inputs.version must be a valid release tag."
                 exit 1
               fi
@@ -335,7 +335,7 @@ jobs:
           if out="$(make -s "$LIVE_TARGET" ENV="$TF_ENVIRONMENT")"; then
             # Only a valid image tag counts: on a first deploy the last line could be anyone's log output.
             tag="$(printf '%s\n' "$out" | tail -n 1)"
-            if ! printf '%s' "$tag" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'; then
+            if ! grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$' <<<"$tag"; then
               tag=""
             fi
             echo "Live before this deploy: ${tag:-nothing}"
