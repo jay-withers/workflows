@@ -20,7 +20,7 @@ job_timeout="${SMOKE_JOB_TIMEOUT:-600}"
 phase="${SMOKE_PHASE:-release}"
 browser="${SMOKE_BROWSER:-0}"
 # Pinned so the check can't change under a deploy.
-playwright_version="${SMOKE_PLAYWRIGHT_VERSION:-1.65.3}"
+playwright_version="${SMOKE_PLAYWRIGHT_VERSION:-1.66.0}"
 browser_installed=0
 body_file="$(mktemp)"
 trap 'rm -f "$body_file"' EXIT
