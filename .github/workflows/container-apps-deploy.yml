@@ -184,7 +184,7 @@ jobs:
           case "$INPUT_VERSION" in
             refs/tags/*) ;;
             v[0-9]*)
-              if ! printf '%s' "$INPUT_VERSION" | grep -Eq '^v[0-9]+(\.[0-9]+){1,2}([.-][0-9A-Za-z._-]+)?$'; then
+              if ! grep -Eq '^v[0-9]+(\.[0-9]+){1,2}([.-][0-9A-Za-z._-]+)?$' <<<"$INPUT_VERSION"; then
                 echo "::error::inputs.version must be a valid release tag."
                 exit 1
               fi
@@ -231,11 +231,11 @@ jobs:
           existing="$(printf '%s\n' "$issues" | head -1)"
           [ -n "$existing" ] || exit 0
           held="${existing#* }"
-          if ! printf '%s' "$held" | grep -Eqx '[[:graph:]]+'; then
+          if ! grep -Eqx '[[:graph:]]+' <<<"$held"; then
             held=""
           fi
           tag="$held"
-          if ! printf '%s' "$tag" | grep -Eqx 'v[0-9]+(\.[0-9]+){1,2}([.-][0-9A-Za-z._-]+)?'; then
+          if ! grep -Eqx 'v[0-9]+(\.[0-9]+){1,2}([.-][0-9A-Za-z._-]+)?' <<<"$tag"; then
             tag=""
           fi
           {
