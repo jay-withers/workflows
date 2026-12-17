@@ -109,6 +109,8 @@ Notes:
 
 Plans one root module against one environment with Azure credentials (or, with `cloud: gcp`, Google Cloud ones), and optionally applies the saved plan in the same job. A PR and a merge call it with `apply: false`; applying is a manual run with `apply: true`. Apply runs the exact plan printed above it, and is skipped when the plan has no changes.
 
+**Start a new run to apply, never *Re-run*** (refused from v1.46.0+). A re-run uses the original commit, so it undoes every change merged since. A run made before a caller moved to v1.46.0 still isn't protected, because its re-run uses the old pin too.
+
 On a pull request, the plan is posted as a PR comment: one per directory and environment, edited in place on every push, with a one-line summary (`Plan: 1 to add, 0 to change, 0 to destroy.`) and the full plan behind a collapsible section.
 
 **Infrastructure changes wait for a human, not for a label.** A PR plan fails only when the plan errors; deletes and replaces are called out in the comment. On merge, call it with `apply: false`: a plan with changes then opens a `terraform-pending` issue (one per directory and environment) with the plan summary and any deletes or replaces. Creating it emails the repo owner, and repo-agent's weekly digest lists the open ones. To apply, run the caller by hand with `apply: true` (`cd-terraform`'s `workflow_dispatch`). That run, or any later plan with no changes, closes the issue. Later merges only refresh the issue body, so it doesn't email on every merge. Needs `issues: write`; without it the step warns.

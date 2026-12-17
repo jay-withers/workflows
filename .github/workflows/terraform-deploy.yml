@@ -146,6 +146,15 @@ jobs:
           echo "::error::apply: true and drift: true are mutually exclusive."
           exit 1
 
+      # A re-run applies the original commit, undoing every change merged since: one deleted a Key
+      # Vault (2026-12-16).
+      - name: Refuse to apply from a re-run
+        if: inputs.apply && github.run_attempt != 1
+        working-directory: .
+        run: |
+          echo "::error::A re-run applies the original commit, not the latest. Start a new run instead (Actions > this workflow > Run workflow)."
+          exit 1
+
       - name: Check the cloud input
         working-directory: .
         env:
@@ -468,7 +477,7 @@ jobs:
               body="$(printf '%s\n%s\n\n%s\n\n%s\n' "$MARKER" \
                 "@$OWNER $WHAT failed for \`$REF\`." \
                 "Run: $RUN_URL" \
-                "This issue closes itself when the next one succeeds. Re-run the failed run once the cause is fixed.")"
+                "This issue closes itself when the next one succeeds. Once the cause is fixed, start a new run (*Run workflow*). Don't use *Re-run*: it applies the old commit.")"
               gh issue create -R "$REPOSITORY" --title "$TITLE" --label "$label" --body "$body" > /dev/null
             fi
           elif [ -n "$existing" ]; then
