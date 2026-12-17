@@ -1,7 +1,7 @@
 name: Terraform deploy
 
 # Credentialled plan, and optionally apply, of one root module, over OIDC to Azure or (with
-# `cloud: gcp`) Google Cloud. A PR, a merge and a manual apply all run the same init and plan,
+# `cloud: gcp` or `cloud: aws`) Google Cloud or AWS. A PR, a merge and a manual apply all run the same init and plan,
 # so a green PR plan proves the apply's; apply runs the saved plan, never a fresh one.
 #
 # Provider tokens come from the environment's secrets, never repository secrets, which reach a
@@ -59,7 +59,8 @@ on:
           default) logs in to Azure with OIDC from the environment's
           AZURE_* variables; `gcp` (v1.32.0+) exchanges the same GitHub OIDC
           token for Google credentials through Workload Identity Federation,
-          from its GCP_* variables.
+          from its GCP_* variables; `aws` (v1.47.0+) assumes the IAM role in
+          its AWS_ROLE_ARN variable, in AWS_REGION.
         type: string
         default: azure
       workload-identity-provider:
@@ -161,8 +162,8 @@ jobs:
           CLOUD: ${{ inputs.cloud }}
         run: |
           case "$CLOUD" in
-            azure|gcp) ;;
-            *) echo "::error::cloud must be azure or gcp, not '$CLOUD'."; exit 1 ;;
+            azure|gcp|aws) ;;
+            *) echo "::error::cloud must be azure, gcp or aws, not '$CLOUD'."; exit 1 ;;
           esac
 
       - name: Check Azure settings
@@ -189,6 +190,21 @@ jobs:
             echo "::error::GCP_WORKLOAD_IDENTITY_PROVIDER is empty. Set it as a variable on the '$INPUT_ENVIRONMENT' environment, or pass workload-identity-provider."
             exit 1
           fi
+
+      - name: Check AWS settings
+        if: inputs.cloud == 'aws'
+        working-directory: .
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          INPUT_ENVIRONMENT: ${{ inputs.github-environment || inputs.environment }}
+        run: |
+          for v in AWS_ROLE_ARN AWS_REGION; do
+            if [ -z "${!v}" ]; then
+              echo "::error::$v is empty. Set it as a variable on the '$INPUT_ENVIRONMENT' environment."
+              exit 1
+            fi
+          done
 
       # Values that identify a person or a subscription live in GitHub, not a committed tfvars.
       # GitHub upper-cases variable names and Terraform matches case-sensitively, hence lower-casing.
@@ -219,6 +235,13 @@ jobs:
         with:
           workload_identity_provider: ${{ inputs.workload-identity-provider || vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ inputs.service-account || vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Authenticate to AWS
+        if: inputs.cloud == 'aws'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
 
       # The setup steps below are only for repos without a root mise.toml yet.
       - name: Detect mise.toml

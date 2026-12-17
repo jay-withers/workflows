@@ -46,7 +46,7 @@ on:
         type: string
         default: terraform
       cloud:
-        description: "`azure` (the default) or `gcp` (v1.32.0+), as in terraform-deploy.yml."
+        description: "`azure` (the default), `gcp` (v1.32.0+) or `aws` (v1.47.0+), as in terraform-deploy.yml."
         type: string
         default: azure
       workload-identity-provider:
@@ -99,6 +99,8 @@ jobs:
           INPUT_ENVIRONMENT: ${{ inputs.github-environment || inputs.environment }}
           CLOUD: ${{ inputs.cloud }}
           PROVIDER: ${{ inputs.workload-identity-provider || vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
         run: |
           if ! [[ "$LOCK_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
             echo "::error::lock-id must be the UUID from Terraform's lock error."
@@ -112,7 +114,15 @@ jobs:
                 exit 1
               fi
               exit 0 ;;
-            *) echo "::error::cloud must be azure or gcp, not '$CLOUD'."; exit 1 ;;
+            aws)
+              for v in AWS_ROLE_ARN AWS_REGION; do
+                if [ -z "${!v}" ]; then
+                  echo "::error::$v is empty. Set it as a variable on the '$INPUT_ENVIRONMENT' environment."
+                  exit 1
+                fi
+              done
+              exit 0 ;;
+            *) echo "::error::cloud must be azure, gcp or aws, not '$CLOUD'."; exit 1 ;;
           esac
           for v in ARM_CLIENT_ID ARM_TENANT_ID ARM_SUBSCRIPTION_ID; do
             if [ -z "${!v}" ]; then
@@ -153,6 +163,13 @@ jobs:
         with:
           workload_identity_provider: ${{ inputs.workload-identity-provider || vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ inputs.service-account || vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Authenticate to AWS
+        if: inputs.cloud == 'aws'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
 
       # A repo with a mise.toml at its root gets every tool from it, at the
       # versions (and, with a mise.lock, the checksums) it pins; the setup

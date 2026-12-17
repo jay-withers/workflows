@@ -107,7 +107,7 @@ Notes:
 
 ## Terraform deploy
 
-Plans one root module against one environment with Azure credentials (or, with `cloud: gcp`, Google Cloud ones), and optionally applies the saved plan in the same job. A PR and a merge call it with `apply: false`; applying is a manual run with `apply: true`. Apply runs the exact plan printed above it, and is skipped when the plan has no changes.
+Plans one root module against one environment with Azure credentials (or, with `cloud: gcp` or `cloud: aws`, Google Cloud or AWS ones), and optionally applies the saved plan in the same job. A PR and a merge call it with `apply: false`; applying is a manual run with `apply: true`. Apply runs the exact plan printed above it, and is skipped when the plan has no changes.
 
 **Start a new run to apply, never *Re-run*** (refused from v1.46.0+). A re-run uses the original commit, so it undoes every change merged since. A run made before a caller moved to v1.46.0 still isn't protected, because its re-run uses the old pin too.
 
@@ -118,6 +118,8 @@ On a pull request, the plan is posted as a PR comment: one per directory and env
 The job runs in the GitHub environment named by `environment` and reads `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` from that environment's variables. Authentication is GitHub OIDC, and because the job is in an environment, the token's subject is `<repo prefix>:environment:<environment>` for plans and applies alike. The identity needs one federated credential with that subject per environment. Read the repo prefix from `gh api repos/<owner>/<repo>/actions/oidc/customization/sub` (`sub_claim_prefix`): newer repos use immutable subjects such as `repo:owner@123/repo@456`, not `repo:owner/repo`.
 
 **Google Cloud** (v1.32.0+): with `cloud: gcp` the same GitHub OIDC token is exchanged for Google credentials through Workload Identity Federation ([`google-github-actions/auth`](https://github.com/google-github-actions/auth)), from the environment's `GCP_WORKLOAD_IDENTITY_PROVIDER` (the provider's full name) and, optionally, `GCP_SERVICE_ACCOUNT`. With a service account, its `roles/iam.workloadIdentityUser` binding must name the job's subject (`principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<pool>/subject/<repo prefix>:environment:<environment>`); without one, the roles are granted to that `principal://` directly. Nothing else changes: same environments, same `id-token: write`, and a `gcs` backend in `backends/<environment>.hcl` or the root's own backend block. The drift event is Azure-only, so a GCP drift check writes its status to the job summary and warns when it finds drift.
+
+**AWS** (v1.47.0+): with `cloud: aws` the job assumes the IAM role in the environment's `AWS_ROLE_ARN` variable, in `AWS_REGION` ([`aws-actions/configure-aws-credentials`](https://github.com/aws-actions/configure-aws-credentials)). The role's trust policy must match the job's subject exactly (`token.actions.githubusercontent.com:sub` = `<repo prefix>:environment:<environment>`) and the audience `sts.amazonaws.com`. The session lasts an hour. Use an `s3` backend. Drift is reported as for Google Cloud.
 
 ```yaml
 # Plan on PR (the caller's ci-terraform)
@@ -193,7 +195,7 @@ jobs:
 | `directory` | `terraform` | Root-module directory, relative to the repo root |
 | `apply` | `false` | Apply the saved plan when it has changes. Refused on `pull_request` |
 | `drift` | `false` | Nightly drift check: plan only, record `ok`/`drifted`/`pending`/`failed` as an `OpsEvents_CL` row, never touch `terraform-pending` issues. Refused with `apply` |
-| `cloud` | `azure` | `gcp` (v1.32.0+) signs in to Google Cloud through Workload Identity Federation instead of Azure |
+| `cloud` | `azure` | `gcp` (v1.32.0+) signs in to Google Cloud through Workload Identity Federation instead of Azure; `aws` (v1.47.0+) assumes `AWS_ROLE_ARN` |
 | `workload-identity-provider` | `""` | With `cloud: gcp`, overrides the environment's `GCP_WORKLOAD_IDENTITY_PROVIDER` |
 | `service-account` | `""` | With `cloud: gcp`, overrides the environment's `GCP_SERVICE_ACCOUNT`. Neither set uses the federated identity directly |
 | `client-id` | `""` | Overrides the environment's `AZURE_CLIENT_ID` |
@@ -257,7 +259,7 @@ jobs:
 | `github-environment` | `""` | Runs the job in this GitHub environment instead of `environment` (github-repos: `apply`) |
 | `environment-files` | `true` | `false` inits with the root's own backend block |
 | `directory` | `terraform` | Root-module directory, relative to the repo root |
-| `cloud` | `azure` | `gcp` (v1.32.0+), as in Terraform deploy |
+| `cloud` | `azure` | `gcp` (v1.32.0+) or `aws` (v1.47.0+), as in Terraform deploy |
 | `workload-identity-provider` | `""` | With `cloud: gcp`, overrides the environment's `GCP_WORKLOAD_IDENTITY_PROVIDER` |
 | `service-account` | `""` | With `cloud: gcp`, overrides the environment's `GCP_SERVICE_ACCOUNT` |
 | `runs-on` | `ubuntu-latest` | Runner label |
@@ -265,7 +267,7 @@ jobs:
 Notes:
 
 - No new grant: breaking the lease is a write on the state container, which
-  the plan identity's Storage Blob Data Contributor already covers. On GCP,
+  the plan identity's Storage Blob Data Contributor already covers. On GCP and AWS,
   the lock is an object beside the state, under the same prefix grant.
 - **It refuses while another Terraform run is in progress** in the repo (any
   workflow named with `terraform` or `drift`), since force-unlocking under a
