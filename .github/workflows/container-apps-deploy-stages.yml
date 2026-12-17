@@ -41,7 +41,7 @@ on:
         type: boolean
         default: true
       cloud:
-        description: "`azure` or `gcp`: which cloud the jobs sign in to."
+        description: "`azure`, `gcp` or `aws`: which cloud the jobs sign in to."
         type: string
         default: azure
       workload-identity-provider:
@@ -201,18 +201,29 @@ jobs:
             fi
           done
 
-      # Also refuses a cloud that is neither, which would otherwise skip both logins.
-      - &check-gcp-settings
-        name: Check GCP settings
+      # Also refuses an unknown cloud, which would otherwise skip every login.
+      - &check-cloud-settings
+        name: Check GCP or AWS settings
         if: inputs.cloud != 'azure'
         timeout-minutes: 1
         env:
           CLOUD: ${{ inputs.cloud }}
           PROVIDER: ${{ inputs.workload-identity-provider || vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
           INPUT_ENVIRONMENT: ${{ inputs.environment }}
         run: |
+          if [ "$CLOUD" = aws ]; then
+            for v in AWS_ROLE_ARN AWS_REGION; do
+              if [ -z "${!v}" ]; then
+                echo "::error::$v is empty. Set it as a variable on the '$INPUT_ENVIRONMENT' environment."
+                exit 1
+              fi
+            done
+            exit 0
+          fi
           if [ "$CLOUD" != gcp ]; then
-            echo "::error::cloud must be azure or gcp, not '$CLOUD'."
+            echo "::error::cloud must be azure, gcp or aws, not '$CLOUD'."
             exit 1
           fi
           if [ -z "$PROVIDER" ]; then
@@ -309,6 +320,16 @@ jobs:
         timeout-minutes: 5
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
+      # The runner image brings the aws CLI.
+      - &aws-auth
+        name: Authenticate to AWS
+        if: inputs.cloud == 'aws'
+        timeout-minutes: 5
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
       - name: Check for a smoke test
         id: smoke
         timeout-minutes: 2
@@ -379,7 +400,7 @@ jobs:
     steps:
       - *harden-runner
       - *check-azure-settings
-      - *check-gcp-settings
+      - *check-cloud-settings
       - *checkout
       - *detect-mise
       - *setup-mise
@@ -389,6 +410,7 @@ jobs:
       - *azure-login
       - *gcp-auth
       - *setup-gcloud
+      - *aws-auth
 
       # A failed install rolls the release back as if its smoke test had failed: live but unproven.
       - name: Setup uv for the browser check
@@ -470,7 +492,7 @@ jobs:
     steps:
       - *harden-runner
       - *check-azure-settings
-      - *check-gcp-settings
+      - *check-cloud-settings
       - *checkout
       - *detect-mise
       - *setup-mise
@@ -480,6 +502,7 @@ jobs:
       - *azure-login
       - *gcp-auth
       - *setup-gcloud
+      - *aws-auth
 
       - name: Roll back
         id: rollback
@@ -684,7 +707,7 @@ jobs:
       # Last, so a failed post can't change what the issue says. On Azure it fails loudly
       # rather than leaving a gap; on Google Cloud it only warns.
       - name: Record the deploy event
-        if: ${{ !cancelled() && steps.outcome.outputs.result != '' }}
+        if: ${{ !cancelled() && steps.outcome.outputs.result != '' && inputs.cloud != 'aws' }}
         timeout-minutes: 3
         continue-on-error: ${{ inputs.cloud == 'gcp' }}
         env:
