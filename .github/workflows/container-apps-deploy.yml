@@ -1,6 +1,6 @@
 name: Container Apps deploy
 
-# Rolls a published tag onto a repo's Container Apps (or, with `cloud: gcp`, Cloud Run) by
+# Rolls a published tag onto a repo's Container Apps (or, with `cloud`, Cloud Run or AWS) by
 # running the caller's own `make deploy IMAGE_TAG=<version>`, so the deploy has one source of
 # truth and local runs can't drift from CI. With a `smoke` target the deploy is proven, and a
 # failure rolls back to `make deployed-tag`'s answer: apps scale to zero, so the platform
@@ -67,7 +67,9 @@ on:
           exchanges the same GitHub OIDC token for Google credentials through
           Workload Identity Federation, from its GCP_* variables, and installs
           gcloud. `gcp` writes the deploy event to the `deployments` log of
-          the project in GCP_EVENTS_PROJECT, if set.
+          the project in GCP_EVENTS_PROJECT, if set. `aws` (v1.48.0+)
+          assumes the IAM role in the environment's AWS_ROLE_ARN, in
+          AWS_REGION, and records no deploy event.
         type: string
         default: azure
       workload-identity-provider:
@@ -200,8 +202,8 @@ jobs:
           CLOUD: ${{ inputs.cloud }}
         run: |
           case "$CLOUD" in
-            azure|gcp) ;;
-            *) echo "::error::cloud must be azure or gcp, not '$CLOUD'."; exit 1 ;;
+            azure|gcp|aws) ;;
+            *) echo "::error::cloud must be azure, gcp or aws, not '$CLOUD'."; exit 1 ;;
           esac
 
       # `held` is the tag as written in the editable body; `held-tag` is it only if it is a
