@@ -288,7 +288,7 @@ jobs:
         env:
           DIFF_COVERAGE: ${{ inputs.diff-coverage }}
         run: |
-          go run github.com/boumenot/gocover-cobertura@v1.5.0 < coverage.out > coverage.xml
+          go run github.com/boumenot/gocover-cobertura@v1.6.0 < coverage.out > coverage.xml
           status=0
           uv tool run diff-cover@12.0.0 coverage.xml \
             --compare-branch=HEAD^1 --fail-under="$DIFF_COVERAGE" \
