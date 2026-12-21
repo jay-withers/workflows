@@ -280,7 +280,7 @@ jobs:
             exit 1
           fi
           joined="$(IFS=';'; echo "${reports[*]}")"
-          dotnet tool exec dotnet-reportgenerator-globaltool@5.6.1 --yes -- \
+          dotnet tool exec dotnet-reportgenerator-globaltool@5.6.3 --yes -- \
             "-reports:$joined" -targetdir:coverage \
             "-reporttypes:Cobertura;MarkdownSummaryGithub" -verbosity:Warning
           cp coverage/SummaryGithub.md coverage.md
