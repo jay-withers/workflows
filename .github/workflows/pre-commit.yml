@@ -74,9 +74,11 @@ jobs:
       - name: Resolve Terraform version
         id: tfversion
         if: inputs.terraform && steps.mise.outputs.enabled != 'true'
+        env:
+          INPUT_VERSION: ${{ inputs.terraform-version }}
         run: |
-          if [ -n "${{ inputs.terraform-version }}" ]; then
-            version="${{ inputs.terraform-version }}"
+          if [ -n "$INPUT_VERSION" ]; then
+            version="$INPUT_VERSION"
           elif [ -f "$GITHUB_WORKSPACE/.terraform-version" ]; then
             version="$(cat "$GITHUB_WORKSPACE/.terraform-version")"
           else
@@ -109,9 +111,10 @@ jobs:
         if: inputs.terraform
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CONFIG: ${{ inputs.tflint-config }}
         run: |
-          if [ -f "${{ inputs.tflint-config }}" ]; then
-            tflint --init --config "${{ inputs.tflint-config }}"
+          if [ -f "$CONFIG" ]; then
+            tflint --init --config "$CONFIG"
           else
             tflint --init
           fi
@@ -127,7 +130,9 @@ jobs:
 
       - name: Install Checkov
         if: inputs.terraform && steps.mise.outputs.enabled != 'true'
-        run: pip install "checkov==${{ inputs.checkov-version }}"
+        env:
+          CHECKOV_VERSION: ${{ inputs.checkov-version }}
+        run: pip install "checkov==$CHECKOV_VERSION"
 
       - name: Cache pre-commit hooks
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

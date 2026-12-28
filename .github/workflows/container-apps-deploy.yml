@@ -612,7 +612,7 @@ jobs:
   # so one lock covers deploy, smoke test and rollback. Never cancel in progress: a half-finished
   # deploy leaves workloads on different images. No permissions block: the stages inherit the
   # caller's grant.
-  deploy:
+  deploy: # zizmor: ignore[excessive-permissions]
     name: Deploy
     needs: gate
     # Without a status function, a failed wait would skip a deploy the gate let through.
@@ -623,7 +623,7 @@ jobs:
     # `$/` is this repository at this file's commit; actionlint.yaml ignores this line (rhysd/actionlint#780).
     uses: $/.github/workflows/container-apps-deploy-stages.yml
     # A called workflow sees no secrets, its environment's included, without this.
-    secrets: inherit
+    secrets: inherit # zizmor: ignore[secrets-inherit]
     with:
       version: ${{ inputs.version }}
       environment: ${{ inputs.environment }}
