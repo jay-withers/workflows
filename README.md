@@ -900,7 +900,7 @@ This repo dogfoods its own reusable workflows by calling them with local paths (
 - [`_self_codeql.yml`](.github/workflows/_self_codeql.yml) calls [`codeql.yml`](.github/workflows/codeql.yml) with `languages: '["actions"]'`, scanning this repo's own workflow files, which are the only code here.
 - [`_self_cd.yml`](.github/workflows/_self_cd.yml) calls [`release.yml`](.github/workflows/release.yml) on pushes to `main` with `update-major-tag: true`, so callers can pin to `@v1`.
 - Every external action is pinned to a full commit SHA with the version in a trailing comment. A pre-commit hook (`pin-github-actions`) enforces this in CI, and Renovate keeps the pins up to date.
-- Dependency updates come from the shared presets in [`renovate`](https://github.com/jay-withers/renovate); [`renovate.json`](renovate.json) extends them, so policy changes land centrally. It adds only what is specific to this repo: the versions pinned inside scripts, and updates for the samples in `tests/`, which the presets skip.
+- Dependency updates come from the shared presets in [`renovate`](https://github.com/jay-withers/renovate); [`renovate.json`](renovate.json) extends them, so policy changes land centrally. It adds only what is specific to this repo: the versions pinned inside scripts, updates for the samples in `tests/`, which the presets skip, and a hold on TypeScript until typescript-eslint supports 7.
 
 ## Development
 
