@@ -217,7 +217,33 @@ jobs:
           done
 
       # Values that identify a person or a subscription live in GitHub, not a committed tfvars.
-      # GitHub upper-cases variable names and Terraform matches case-sensitively, hence lower-casing.
+      # GitHub upper-cases names and Terraform matches case-sensitively, hence lower-casing.
+      # Named one by one: toJSON(secrets) would hand this step every credential. GitHub masks only a
+      # whole secret, so mask the strings inside a list or object too, before the variables step
+      # prints any. Never mask part of "true" or "false": GitHub drops an output containing a mask.
+      - name: Export TF_VAR_* secrets
+        working-directory: .
+        env:
+          TF_VAR_ADMINISTRATOR_OBJECT_ID: ${{ secrets.TF_VAR_ADMINISTRATOR_OBJECT_ID }}
+          TF_VAR_ALERT_EMAIL_ADDRESS: ${{ secrets.TF_VAR_ALERT_EMAIL_ADDRESS }}
+          TF_VAR_KEY_VAULT_ADMINISTRATOR_OBJECT_IDS: ${{ secrets.TF_VAR_KEY_VAULT_ADMINISTRATOR_OBJECT_IDS }}
+          TF_VAR_MICROSOFT_GUEST_OBJECT_IDS: ${{ secrets.TF_VAR_MICROSOFT_GUEST_OBJECT_IDS }}
+          TF_VAR_OPERATOR: ${{ secrets.TF_VAR_OPERATOR }}
+        run: |
+          for key in "${!TF_VAR_@}"; do
+            [ -n "${!key}" ] || continue
+            # A value that isn't JSON may be HCL, whose strings are quoted the same way.
+            jq -nr --arg k "$key" '
+              env[$k] as $v | (try ($v | fromjson) catch [$v | scan("\"([^\"]*)\"")])
+              | .. | scalars | tostring | split("\n")[] | gsub("^\\s+|\\s+$"; "")
+              | select(length > 3 and (. as $s | "true false null" | contains($s) | not))
+              | "::add-mask::" + gsub("%"; "%25")'
+            name="TF_VAR_$(tr '[:upper:]' '[:lower:]' <<<"${key#TF_VAR_}")"
+            delimiter="EOF_$(openssl rand -hex 16)"
+            printf '%s\n' "$name<<$delimiter" "${!key}" "$delimiter" >> "$GITHUB_ENV"
+            echo "Exported $name from a secret"
+          done
+
       - name: Export TF_VAR_* variables
         working-directory: .
         env:
@@ -226,6 +252,14 @@ jobs:
           jq -r 'to_entries[] | select(.key | startswith("TF_VAR_")) | .key' <<<"$VARS_JSON" |
             while read -r key; do
               name="TF_VAR_$(tr '[:upper:]' '[:lower:]' <<<"${key#TF_VAR_}")"
+              if [ -n "${!name}" ]; then
+                echo "Skipped the $key variable: the secret of that name is set"
+                continue
+              fi
+              case "$key" in
+                TF_VAR_ADMINISTRATOR_OBJECT_ID | TF_VAR_ALERT_EMAIL_ADDRESS | TF_VAR_KEY_VAULT_ADMINISTRATOR_OBJECT_IDS | TF_VAR_MICROSOFT_GUEST_OBJECT_IDS | TF_VAR_OPERATOR)
+                  echo "::warning::$key is a variable, so this log shows its value. Make it a secret on the job's environment, and pass \`secrets: inherit\`." ;;
+              esac
               delimiter="EOF_$(openssl rand -hex 16)"
               {
                 echo "$name<<$delimiter"

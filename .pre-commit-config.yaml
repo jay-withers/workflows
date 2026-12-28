@@ -90,9 +90,9 @@ repos:
       - id: script-tests
         name: scripts' tests
         language: system
-        entry: scripts/tests/smoke-cloud-run.test.sh
+        entry: make test
         pass_filenames: false
-        files: ^scripts/
+        files: ^(scripts/|Makefile$|\.github/workflows/terraform-deploy\.yml$)
 
   - repo: https://github.com/python-jsonschema/check-jsonschema
     rev: 5cd68003238a7d47422b94d96a5fa492667cc92c # frozen: 0.40.0
