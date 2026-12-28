@@ -37,6 +37,7 @@ is `docs/delivery.md` in `jay-withers/factory`.
   release.yml                 semver tag + GitHub release from Conventional Commits
   _self_*.yml                 this repo's own callers (CI, CodeQL, release) - not for other repos
 .github/actionlint.yaml       ignores actionlint's false errors, on the `$/` stages call (rhysd/actionlint#780) and `queue: max`
+.github/zizmor.yml            the zizmor rules turned off, and why
 tests/go/                     the sample module _self_ci.yml runs go.yml against
 tests/node/                   the sample package _self_ci.yml runs node.yml against
 tests/dotnet/                 the sample solution _self_ci.yml runs dotnet.yml against
@@ -100,8 +101,8 @@ Read it before changing the workflow, and keep it current.
 - **Pin every external action to a full SHA** with the version in a trailing
   comment. The `pin-github-actions` hook enforces it.
 - **Untrusted input goes through `env:`**, never `${{ }}` inside `run:`.
-  CodeQL scans this repo's workflows for exactly that, and high/critical
-  alerts block merges.
+  CodeQL and the `zizmor` hook check for exactly that. Mark a deliberate
+  zizmor finding on its line with `# zizmor: ignore[<rule>]`.
 
 ## Decisions not to re-litigate
 
@@ -184,7 +185,7 @@ The workflows have no test suite, apart from `tests/go`, `tests/node`,
 yet. Before opening a PR:
 
 - `make pre-commit` runs every hook, including actionlint, shellcheck on the
-  inline scripts, and gitleaks. `make lint` runs actionlint alone.
+  inline scripts, zizmor and gitleaks. `make lint` runs actionlint alone.
 - Run any non-trivial inline shell locally against stubbed inputs (a fake
   `gh` on `PATH`, a sample plan or lock file), one case per branch of the
   logic, and list the cases in the PR.

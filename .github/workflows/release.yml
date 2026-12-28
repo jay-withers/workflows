@@ -53,8 +53,10 @@ jobs:
 
       - name: Update major tag
         if: inputs.update-major-tag && !inputs.dry-run && steps.tag.outputs.new_tag != ''
+        env:
+          NEW_VERSION: ${{ steps.tag.outputs.new_version }}
         run: |
-          major="v$(echo "${{ steps.tag.outputs.new_version }}" | cut -d. -f1)"
+          major="v$(echo "$NEW_VERSION" | cut -d. -f1)"
           # The tag action creates the new tag on the remote via the API, so it
           # is not present locally. Point the major tag at the tagged commit.
           git tag -f "$major" "${{ github.sha }}"
@@ -65,7 +67,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CHANGELOG: ${{ steps.tag.outputs.changelog }}
+          NEW_TAG: ${{ steps.tag.outputs.new_tag }}
         run: |
-          gh release create "${{ steps.tag.outputs.new_tag }}" \
-            --title "${{ steps.tag.outputs.new_tag }}" \
+          gh release create "$NEW_TAG" \
+            --title "$NEW_TAG" \
             --notes "$CHANGELOG"
