@@ -45,7 +45,7 @@ tests/terraform/              the sample module _self_ci.yml runs terraform.yml 
 scripts/
   smoke.sh                    the post-deploy smoke test every app's `make smoke` fetches at its pinned SHA
   smoke-cloud-run.sh          the same for Cloud Run (`cloud: gcp`): services and jobs via gcloud
-  tests/                      the scripts' tests, with stub gcloud, curl and uv on PATH (`make test`, and a pre-commit hook)
+  tests/                      tests for smoke-cloud-run.sh (stub gcloud, curl and uv on PATH) and terraform-deploy.yml's `TF_VAR_*` steps (`make test`, and a pre-commit hook)
 ```
 
 `scripts/smoke.sh` and `scripts/smoke-cloud-run.sh` are consumed at the
@@ -94,6 +94,11 @@ Read it before changing the workflow, and keep it current.
 - **Secrets need `secrets: inherit` on the calling job.** Without it the
   called job sees no secrets at all, its own environment's included. Read
   credentials from the job's GitHub environment, never repository secrets.
+- **Personal values reach Terraform as `TF_VAR_*` secrets, not variables.**
+  Actions variables are printed in the log, and the estate's repos are
+  public. `terraform-deploy.yml` maps each secret by name, since
+  `toJSON(secrets)` would hand the step every credential, and masks the
+  strings inside it. A new personal value needs its name added there.
 - **Never apply or deploy from a `pull_request`.** `terraform-deploy.yml` and
   `container-apps-deploy.yml` refuse it explicitly. Keep those guards.
 - **Never cancel an apply or deploy in progress** (`cancel-in-progress:
@@ -128,7 +133,8 @@ Read it before changing the workflow, and keep it current.
 - **`terraform-deploy.yml` has no self-test** (2026-11-30). It needs Azure
   OIDC and real state, which this repo doesn't have. `terraform.yml` is
   self-tested against `tests/terraform`; the deploy path is proven by
-  callers' plans on the new pin.
+  callers' plans on the new pin. Only its `TF_VAR_*` export steps have
+  tests, which run their inline shell from the workflow file.
 - **"Renovate's" means `commit.author.name` starts with `renovate`**
   (2026-12-01), in `container-apps-deploy.yml` on both the merge path (the
   released commit) and the close path (every commit from the deployed tag to
@@ -180,9 +186,9 @@ Read it before changing the workflow, and keep it current.
 The workflows have no test suite, apart from `tests/go`, `tests/node`,
 `tests/dotnet` and `tests/terraform`, the samples that `_self_ci.yml` runs
 `go.yml`, `node.yml`, `dotnet.yml` and `terraform.yml` against on every PR.
-`scripts/smoke-cloud-run.sh` has tests in `scripts/tests/` (`make test`; the
-`script-tests` pre-commit hook runs them in CI); `scripts/smoke.sh` has none
-yet. Before opening a PR:
+`scripts/smoke-cloud-run.sh` and `terraform-deploy.yml`'s `TF_VAR_*` steps
+have tests in `scripts/tests/` (`make test`; the `script-tests` pre-commit
+hook runs them in CI); `scripts/smoke.sh` has none yet. Before opening a PR:
 
 - `make pre-commit` runs every hook, including actionlint, shellcheck on the
   inline scripts, zizmor and gitleaks. `make lint` runs actionlint alone.
