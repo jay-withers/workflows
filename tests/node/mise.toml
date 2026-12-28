@@ -2,4 +2,4 @@
 # (and the npm bundled with it) from mise.toml and nowhere else, so this
 # package pins its own; mise merges it with the repository root's tools.
 [tools]
-node = "26.13.1"
+node = "26.15.1"
