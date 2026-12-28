@@ -49,8 +49,8 @@ on:
         description: >-
           Drift check: plan only, record the result as an `OpsEvents_CL` row
           (needs the environment's EVENTS_INGESTION_ENDPOINT and
-          EVENTS_DCR_IMMUTABLE_ID), and leave `terraform-pending` issues alone.
-          Refused together with `apply`.
+          EVENTS_DCR_IMMUTABLE_ID) on Azure or a `drift` issue elsewhere, and
+          leave `terraform-pending` issues alone. Refused together with `apply`.
         type: boolean
         default: false
       cloud:
@@ -519,6 +519,7 @@ jobs:
       # A plan that never ran is a failed check, not a clean one. If the pending issue can't be read,
       # changes stay `drifted`, so nothing is hidden.
       - name: Record the drift event
+        id: drift
         if: always() && inputs.drift && job.status != 'cancelled'
         working-directory: .
         env:
@@ -548,9 +549,10 @@ jobs:
             *) status=failed detail="The plan did not complete." ;;
           esac
           echo "Drift check: \`$status\`. $detail" >> "$GITHUB_STEP_SUMMARY"
+          { echo "status=$status"; echo "detail=$detail"; } >> "$GITHUB_OUTPUT"
 
-          # The event table is Azure's. Elsewhere the summary above and a
-          # warning are the record; a failed plan has already failed the job.
+          # The event table is Azure's. Elsewhere the next step's `drift` issue
+          # is the record; a failed plan has already failed the job.
           if [ "$CLOUD" != "azure" ]; then
             if [ "$status" = "drifted" ]; then
               echo "::warning::Drift: $detail"
@@ -588,3 +590,59 @@ jobs:
             exit 1
           fi
           echo "Recorded \`$status\` for \`$repo/$DIRECTORY\` in OpsEvents_CL." >> "$GITHUB_STEP_SUMMARY"
+
+      # Off Azure no event table is watched, so drift or a failed plan becomes an issue in the repo,
+      # which factory's daily estate check reads. A repeat refreshes the body; only a change of
+      # kind comments, so it emails once per problem. `pending` leaves it be: only a clean plan
+      # proves the out-of-band change is gone.
+      - name: Track drift as an issue
+        if: always() && inputs.drift && inputs.cloud != 'azure' && steps.drift.outputs.status != ''
+        continue-on-error: true
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          STATUS: ${{ steps.drift.outputs.status }}
+          DETAIL: ${{ steps.drift.outputs.detail }}
+          DIRECTORY: ${{ inputs.directory }}
+          TF_ENVIRONMENT: ${{ inputs.environment }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MARKER: "<!-- drift:${{ inputs.directory }}:${{ inputs.environment }} -->"
+          REF: ${{ github.sha }}
+        run: |
+          label=drift
+          existing="$(gh issue list -R "$REPOSITORY" --label "$label" --state open --json number,title,body \
+            --jq ".[] | select(.body | contains(\"$MARKER\")) | \"\(.number)\t\(.title)\"" | head -1)"
+          number="${existing%%$'\t'*}"
+          old_title="${existing#*$'\t'}"
+          case "$STATUS" in
+            drifted|failed)
+              if [ "$STATUS" = "failed" ]; then
+                title="Terraform drift check failed in $TF_ENVIRONMENT ($DIRECTORY)"
+                found="couldn't plan \`$DIRECTORY\` in $TF_ENVIRONMENT, so drift there is unknown"
+                next="Fix what stopped the plan."
+              else
+                title="Terraform drift in $TF_ENVIRONMENT ($DIRECTORY)"
+                found="found changes in \`$DIRECTORY\` in $TF_ENVIRONMENT that nobody merged: **${DETAIL:-see the plan in the run}**"
+                next="Something changed outside Terraform. Read the plan in the run, then either change the code to match or put the resources back by starting a new run of the repo's cd-terraform (*Run workflow*, never *Re-run*)."
+              fi
+              body="$(printf '%s\n%s\n\n%s\n\n%s\n' "$MARKER" \
+                "@$OWNER The nightly drift check $found (as of \`${REF:0:7}\`)." \
+                "Run: $RUN_URL" \
+                "$next This issue closes itself when a later drift check finds no changes.")"
+              gh label create "$label" -R "$REPOSITORY" --color FBCA04 \
+                --description "The nightly drift check found unmerged changes or couldn't plan. Closed by the next clean check." 2>/dev/null || true
+              if [ -z "$number" ]; then
+                gh issue create -R "$REPOSITORY" --title "$title" --label "$label" --body "$body" > /dev/null
+              elif [ "$old_title" != "$title" ]; then
+                gh issue edit "$number" -R "$REPOSITORY" --title "$title" --body "$body" > /dev/null
+                gh issue comment "$number" -R "$REPOSITORY" --body "@$OWNER Now: $title. Run: $RUN_URL" > /dev/null
+              else
+                gh issue edit "$number" -R "$REPOSITORY" --body "$body" > /dev/null
+              fi ;;
+            ok)
+              if [ -n "$number" ]; then
+                gh issue close "$number" -R "$REPOSITORY" --comment "No changes now: $RUN_URL (\`${REF:0:7}\`)" > /dev/null
+              fi ;;
+          esac
