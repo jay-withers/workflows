@@ -103,6 +103,7 @@ jobs:
     outputs:
       smoke: ${{ steps.smoke.outputs.enabled }}
       previous: ${{ steps.live.outputs.tag }}
+      superseded: ${{ steps.live.outputs.superseded }}
       # `failure` means `make deploy` ran and may have changed something, so Rollback runs.
       deployed: ${{ steps.deploy.outcome }}
     env: &job-env
@@ -351,6 +352,9 @@ jobs:
         env:
           LIVE_TARGET: ${{ inputs.live-target }}
           TF_ENVIRONMENT: ${{ inputs.environment }}
+          VERSION: ${{ inputs.version }}
+          EVENT: ${{ github.event_name }}
+          ATTEMPT: ${{ github.run_attempt }}
         run: |
           # Not fatal: a first deploy has nothing live to roll back to.
           if out="$(make -s "$LIVE_TARGET" ENV="$TF_ENVIRONMENT")"; then
@@ -361,12 +365,21 @@ jobs:
             fi
             echo "Live before this deploy: ${tag:-nothing}"
             echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            # Merges can get here out of order. A person may deploy an older tag on purpose.
+            version="${VERSION#refs/tags/}"
+            if [ "$EVENT" = push ] && [ "$ATTEMPT" = 1 ] && [ "$tag" != "$version" ] &&
+              grep -Eqx 'v[0-9]+(\.[0-9]+){1,2}' <<<"$tag" &&
+              [ "$(printf '%s\n%s\n' "$tag" "$version" | sort -V | tail -n 1)" = "$tag" ]; then
+              echo "superseded=true" >> "$GITHUB_OUTPUT"
+              echo "Not deployed: \`$tag\`, already live, is newer than \`$version\`." >> "$GITHUB_STEP_SUMMARY"
+            fi
           else
             echo "::warning::'make $LIVE_TARGET' failed, so a failed deploy can't be rolled back."
           fi
 
       - name: Deploy
         id: deploy
+        if: steps.live.outputs.superseded != 'true'
         # A hang fails this step rather than cancelling the job, so Rollback and Report still run.
         timeout-minutes: 30
         env:
@@ -388,7 +401,7 @@ jobs:
   test:
     name: Test
     needs: deploy
-    if: needs.deploy.outputs.smoke == 'true'
+    if: needs.deploy.outputs.smoke == 'true' && needs.deploy.outputs.superseded != 'true'
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 100 # above the sum of its steps' limits (97)
     environment:
@@ -537,6 +550,7 @@ jobs:
       !cancelled()
       && github.event_name != 'pull_request'
       && !contains(needs.*.result, 'cancelled')
+      && needs.deploy.outputs.superseded != 'true'
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 35 # above the sum of its steps' limits (30)
     environment:

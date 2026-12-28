@@ -23,9 +23,9 @@ is `docs/delivery.md` in `jay-withers/factory`.
 ```text
 .github/workflows/
   terraform.yml               credential-free init + validate (+ terraform test)
-  terraform-deploy.yml        OIDC plan, optional apply, drift check, pending/failed issues
+  terraform-deploy.yml        OIDC plan, optional apply (on merge unless it deletes), drift check, pending/failed issues
   terraform-unlock.yml        manual force-unlock of a stuck state lock
-  container-apps-deploy.yml   gate, then the stages below under one per-repo/env deploy lock; `cloud: gcp` deploys to Cloud Run
+  container-apps-deploy.yml   optional wait for the merge's Terraform, gate, then the stages below under one per-repo/env deploy lock; `cloud: gcp` deploys to Cloud Run
   container-apps-deploy-stages.yml  internal: Deploy (provenance, make deploy), Test (make smoke), Rollback, Report (issues, Deployments_CL row) jobs
   docker.yml                  build, optional push, Trivy, provenance + SBOM attestations, image Python, Node and .NET vs mise.toml
   pre-commit.yml              pre-commit run --all-files (optional Terraform toolchain)
@@ -36,7 +36,7 @@ is `docs/delivery.md` in `jay-withers/factory`.
   codeql.yml                  CodeQL per language
   release.yml                 semver tag + GitHub release from Conventional Commits
   _self_*.yml                 this repo's own callers (CI, CodeQL, release) - not for other repos
-.github/actionlint.yaml       ignores actionlint's one false error, on the `$/` stages call (rhysd/actionlint#780)
+.github/actionlint.yaml       ignores actionlint's false errors, on the `$/` stages call (rhysd/actionlint#780) and `queue: max`
 tests/go/                     the sample module _self_ci.yml runs go.yml against
 tests/node/                   the sample package _self_ci.yml runs node.yml against
 tests/dotnet/                 the sample solution _self_ci.yml runs dotnet.yml against
@@ -135,6 +135,18 @@ Read it before changing the workflow, and keep it current.
   squash-merged still counts as Renovate's. Accepted because Renovate PRs
   here are automerged and not hand-edited. If that changes, checking the
   committer or the PR's own commits would close the gap.
+- **Apply on merge holds on any delete or replace, with no list of safe types**
+  (2026-12-28). About a quarter of past applies deleted something, often an
+  alert or a `random_string`, and an allowlist would let those through. But
+  each entry is a judgement that must stay right, and a wrong one deletes data
+  unasked. The merge run checks out the tip of `main`, since applying an older
+  commit is what deleted career's Key Vault on 2026-12-16.
+- **`Wait for Terraform` always runs, with its step skipped, never the job**
+  (2026-12-28). GitHub skips every job downstream of a skipped one unless each
+  says otherwise. It is outside the gate because the gate's concurrency group
+  would hold up every other release, and it holds rather than fails when it
+  can't tell. Any open `terraform-pending` issue holds, not only this merge's:
+  an earlier merge's code ships in this release too.
 - **`skip-types` trusts the Conventional Commit type** (2026-12-09). A
   person's `docs`/`style`/`test`/`ci`/`chore` release neither deploys nor
   holds, when every commit since the previous release is one or Renovate's
