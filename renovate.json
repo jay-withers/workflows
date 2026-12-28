@@ -57,8 +57,20 @@
       ]
     }
   ],
-  "description": "Uses the shared config from jay-withers/renovate. autoApprove lets updates satisfy the branch-protection review requirement so they can auto-merge.",
+  "description": "Uses the shared config from jay-withers/renovate. autoApprove lets updates satisfy the branch-protection review requirement so they can auto-merge. ignorePaths replaces config:recommended's list, which skips tests/ and so the sample packages there.",
   "extends": [
     "github>jay-withers/renovate"
+  ],
+  "ignorePaths": [
+    "**/node_modules/**"
+  ],
+  "packageRules": [
+    {
+      "allowedVersions": "<6.1.0",
+      "description": "Hold TypeScript inside typescript-eslint's peer range (8.74.0: >=4.8.4 <6.1.0). A TypeScript past it can't resolve the lockfile. Raise this when a typescript-eslint release widens the range.",
+      "matchPackageNames": [
+        "typescript"
+      ]
+    }
   ]
 }
