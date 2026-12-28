@@ -117,7 +117,7 @@ On a pull request, the plan is posted as a PR comment: one per directory and env
 
 The job runs in the GitHub environment named by `environment` and reads `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` from that environment's variables. Authentication is GitHub OIDC, and because the job is in an environment, the token's subject is `<repo prefix>:environment:<environment>` for plans and applies alike. The identity needs one federated credential with that subject per environment. Read the repo prefix from `gh api repos/<owner>/<repo>/actions/oidc/customization/sub` (`sub_claim_prefix`): newer repos use immutable subjects such as `repo:owner@123/repo@456`, not `repo:owner/repo`.
 
-**Google Cloud** (v1.32.0+): with `cloud: gcp` the same GitHub OIDC token is exchanged for Google credentials through Workload Identity Federation ([`google-github-actions/auth`](https://github.com/google-github-actions/auth)), from the environment's `GCP_WORKLOAD_IDENTITY_PROVIDER` (the provider's full name) and, optionally, `GCP_SERVICE_ACCOUNT`. With a service account, its `roles/iam.workloadIdentityUser` binding must name the job's subject (`principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<pool>/subject/<repo prefix>:environment:<environment>`); without one, the roles are granted to that `principal://` directly. Nothing else changes: same environments, same `id-token: write`, and a `gcs` backend in `backends/<environment>.hcl` or the root's own backend block. The drift event is Azure-only, so a GCP drift check writes its status to the job summary and warns when it finds drift.
+**Google Cloud** (v1.32.0+): with `cloud: gcp` the same GitHub OIDC token is exchanged for Google credentials through Workload Identity Federation ([`google-github-actions/auth`](https://github.com/google-github-actions/auth)), from the environment's `GCP_WORKLOAD_IDENTITY_PROVIDER` (the provider's full name) and, optionally, `GCP_SERVICE_ACCOUNT`. With a service account, its `roles/iam.workloadIdentityUser` binding must name the job's subject (`principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<pool>/subject/<repo prefix>:environment:<environment>`); without one, the roles are granted to that `principal://` directly. Nothing else changes: same environments, same `id-token: write`, and a `gcs` backend in `backends/<environment>.hcl` or the root's own backend block. The drift event is Azure-only, so a GCP drift check writes its status to the job summary and opens a `drift` issue instead (v1.49.0+, below).
 
 **AWS** (v1.47.0+): with `cloud: aws` the job assumes the IAM role in the environment's `AWS_ROLE_ARN` variable, in `AWS_REGION` ([`aws-actions/configure-aws-credentials`](https://github.com/aws-actions/configure-aws-credentials)). The role's trust policy must match the job's subject exactly (`token.actions.githubusercontent.com:sub` = `<repo prefix>:environment:<environment>`) and the audience `sts.amazonaws.com`. The session lasts an hour. Use an `s3` backend. Drift is reported as for Google Cloud.
 
@@ -162,6 +162,8 @@ jobs:
 
 **Drift is checked nightly, not by a person.** A scheduled caller with `drift: true` runs the same plan and records the result as one `OpsEvents_CL` row (`Kind` `drift`, `Status` `ok`, `drifted`, `pending` or `failed`) through the Logs Ingestion API, using the environment's `EVENTS_INGESTION_ENDPOINT` and `EVENTS_DCR_IMMUTABLE_ID` (set by github-repos for a consumer with `send_events = true`; without them the step is skipped with a notice). It never applies and leaves `terraform-pending` issues alone: obsview reads `OpsEvents_CL`, and the daily estate check reports a drifted root from it. A plan with changes while that directory and environment's `terraform-pending` issue is open records `pending` (v1.24.0+): a merged change waiting for its apply, which the issue already reports, so it isn't reported as drift. If the issue list can't be read, it stays `drifted`. A drifted plan is still a green run; only a plan that errors, or a failed post, fails it.
 
+**Off Azure, drift opens an issue** (v1.49.0+). With `cloud: gcp` or `aws` there is no event table to watch, so a `drifted` or `failed` result opens a `drift` issue in the caller's repo (one per directory and environment), @-mentioning the owner with the plan summary and the run. A repeat refreshes its body, and only a change between drift and a failed plan comments, so it emails once per problem. Only an `ok` result closes it: `pending` leaves it open, since a waiting apply doesn't prove the out-of-band change is gone. factory's daily estate check reads these issues. Needs `issues: write`, as in the example below; without it the step only warns.
+
 ```yaml
 # Nightly drift check (the caller's schedule-drift)
 name: schedule-drift
@@ -179,6 +181,7 @@ jobs:
     permissions:
       id-token: write
       contents: read
+      issues: write # the drift issue, and closing a stale deploy-failed one
     uses: jay-withers/workflows/.github/workflows/terraform-deploy.yml@main
     with:
       environment: dev
@@ -194,7 +197,7 @@ jobs:
 | `environment-files` | `true` | `false` passes neither file: for a root with one deployment, whose backend block and `terraform.tfvars` are complete |
 | `directory` | `terraform` | Root-module directory, relative to the repo root |
 | `apply` | `false` | Apply the saved plan when it has changes. Refused on `pull_request` |
-| `drift` | `false` | Nightly drift check: plan only, record `ok`/`drifted`/`pending`/`failed` as an `OpsEvents_CL` row, never touch `terraform-pending` issues. Refused with `apply` |
+| `drift` | `false` | Nightly drift check: plan only, record `ok`/`drifted`/`pending`/`failed` as an `OpsEvents_CL` row on Azure or a `drift` issue elsewhere, never touch `terraform-pending` issues. Refused with `apply` |
 | `cloud` | `azure` | `gcp` (v1.32.0+) signs in to Google Cloud through Workload Identity Federation instead of Azure; `aws` (v1.47.0+) assumes `AWS_ROLE_ARN` |
 | `workload-identity-provider` | `""` | With `cloud: gcp`, overrides the environment's `GCP_WORKLOAD_IDENTITY_PROVIDER` |
 | `service-account` | `""` | With `cloud: gcp`, overrides the environment's `GCP_SERVICE_ACCOUNT`. Neither set uses the federated identity directly |
