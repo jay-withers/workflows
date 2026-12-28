@@ -234,7 +234,7 @@ jobs:
             [ -n "${!key}" ] || continue
             # A value that isn't JSON may be HCL, whose strings are quoted the same way.
             jq -nr --arg k "$key" '
-              env[$k] | (try fromjson catch [scan("\"([^\"]*)\"")])
+              env[$k] as $v | (try ($v | fromjson) catch [$v | scan("\"([^\"]*)\"")])
               | .. | scalars | tostring | split("\n")[] | gsub("^\\s+|\\s+$"; "")
               | select(length > 3 and (. as $s | "true false null" | contains($s) | not))
               | "::add-mask::" + gsub("%"; "%25")'
@@ -256,6 +256,10 @@ jobs:
                 echo "Skipped the $key variable: the secret of that name is set"
                 continue
               fi
+              case "$key" in
+                TF_VAR_ADMINISTRATOR_OBJECT_ID | TF_VAR_ALERT_EMAIL_ADDRESS | TF_VAR_KEY_VAULT_ADMINISTRATOR_OBJECT_IDS | TF_VAR_MICROSOFT_GUEST_OBJECT_IDS | TF_VAR_OPERATOR)
+                  echo "::warning::$key is a variable, so this log shows its value. Make it a secret on the job's environment, and pass \`secrets: inherit\`." ;;
+              esac
               delimiter="EOF_$(openssl rand -hex 16)"
               {
                 echo "$name<<$delimiter"

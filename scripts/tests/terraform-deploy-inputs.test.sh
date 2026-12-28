@@ -193,5 +193,15 @@ test_variables_alone_work_as_before() {
 }
 check "variables alone work as before" test_variables_alone_work_as_before
 
+test_a_personal_value_from_a_variable_is_warned_about() {
+  setup
+  variable TF_VAR_ALERT_EMAIL_ADDRESS me@example.com
+  variable TF_VAR_ANYTHING_ELSE x
+  run && [[ "$(grep -c '^::warning::' "$stub/log")" == 1 ]] &&
+    grep '^::warning::' "$stub/log" | grep -q TF_VAR_ALERT_EMAIL_ADDRESS &&
+    ! grep '^::warning::' "$stub/log" | grep -q me@example.com
+}
+check "a personal value from a variable is warned about" test_a_personal_value_from_a_variable_is_warned_about
+
 echo "terraform-deploy-inputs: $passed passed, $failed failed"
 ((failed == 0))
