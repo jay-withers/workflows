@@ -6,11 +6,12 @@ name: Container Apps deploy
 # failure rolls back to `make deployed-tag`'s answer: apps scale to zero, so the platform
 # accepting the image proves nothing.
 #
-# Only Renovate's merges deploy themselves; a person's release opens a `deploy-pending`
-# issue and goes live when they run the caller by hand. `deploy-on-merge: all` turns
-# the hold off. A person's release whose commit type is in `skip-types` (docs, chores)
-# neither deploys nor holds: it goes live with the next release. To redeploy after a
-# failure, run the caller with the tag: "Re-run failed jobs" never re-runs the Deploy stage.
+# By default only Renovate's merges deploy themselves; a person's release opens a
+# `deploy-pending` issue and goes live when they run the caller by hand. `deploy-on-merge`
+# lets theirs deploy too, holding only majors (`no-majors`) or nothing (`all`). A person's
+# release whose commit type is in `skip-types` (docs, chores) neither deploys nor holds: it
+# goes live with the next release. To redeploy after a failure, run the caller with the tag:
+# "Re-run failed jobs" never re-runs the Deploy stage.
 
 on:
   workflow_call:
@@ -102,9 +103,20 @@ on:
         description: >-
           Which merges deploy without a person running the workflow:
           `renovate` (releases whose commit Renovate authored; any other is
-          held as a `deploy-pending` issue) or `all`.
+          held as a `deploy-pending` issue, as is a major in a uv.lock),
+          `no-majors` (anyone's, unless a uv.lock, or a direct dependency in
+          a package-lock.json, packages.lock.json or go.mod, goes up a
+          major) or `all`.
         type: string
         default: renovate
+      wait-for-terraform:
+        description: >-
+          The caller's Terraform workflow file (`cd-terraform.yml`), for a
+          repo where it applies on merge. A merge's deploy then waits for its
+          unfinished runs, and is held while the last one failed or a
+          `terraform-pending` issue is open. Needs `actions: read`. Empty doesn't wait.
+        type: string
+        default: ""
       skip-types:
         description: >-
           Conventional Commit types, space-separated, whose release needs no
@@ -146,17 +158,84 @@ on:
         default: ubuntu-latest
 
 jobs:
-  # A merge deploys only when Renovate authored the release, its lock files carry no
-  # major, and nothing is held: a release carries every commit before it, so one on top
+  # One merge can change the app and the infrastructure it needs. Apart from the gate, whose
+  # concurrency group would make other releases wait too. Every problem becomes a hold, never a failure,
+  # and the job always runs: a skipped one would skip the deploy after it.
+  terraform:
+    name: Wait for Terraform
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 110
+    outputs:
+      hold: ${{ steps.wait.outputs.hold }}
+    steps:
+      - name: Wait for Terraform
+        id: wait
+        # A run by hand, or a re-run, deploys what a person chose.
+        if: inputs.wait-for-terraform != '' && github.event_name == 'push' && github.run_attempt == 1
+        timeout-minutes: 105
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TF_WORKFLOW: ${{ inputs.wait-for-terraform }}
+          POLL_SECONDS: 30
+        run: |
+          hold() {
+            echo "hold=$1" >> "$GITHUB_OUTPUT"
+            echo "$1" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          # The most recent run first.
+          list_runs() {
+            gh api "repos/$REPOSITORY/actions/workflows/$TF_WORKFLOW/runs?branch=main&per_page=50" \
+              --jq '[.workflow_runs[] | {status, conclusion}]'
+          }
+          failures=0
+          deadline=$((SECONDS + 6000))
+          while :; do
+            if runs="$(list_runs)"; then
+              failures=0
+              unfinished="$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")"
+              [ "$unfinished" != 0 ] || break
+              echo "Waiting for $unfinished $TF_WORKFLOW run(s)."
+            else
+              failures=$((failures + 1))
+              if [ "$failures" -ge 5 ]; then
+                hold "Couldn't read $TF_WORKFLOW's runs (does the caller grant \`actions: read\`?), so can't tell whether Terraform is applied."
+              fi
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              hold "$TF_WORKFLOW was still running after 100 minutes."
+            fi
+            sleep "$POLL_SECONDS"
+          done
+
+          # Not only this merge's own run: an earlier merge's code is in this release too.
+          if [ "$(jq -r '.[0].conclusion // "success"' <<<"$runs")" != success ]; then
+            hold "The last $TF_WORKFLOW run didn't succeed, and this release may need what it applies: fix that first."
+          fi
+          if ! pending="$(gh issue list -R "$REPOSITORY" --label terraform-pending --state open \
+            --json number,body --jq '[.[] | select(.body | contains("<!-- terraform-pending:")) | "#\(.number)"] | join(", ")')"; then
+            hold "Couldn't read the open terraform-pending issues, so can't tell whether Terraform is applied."
+          fi
+          if [ -n "$pending" ]; then
+            hold "Terraform changes are waiting to be applied ($pending), and this release may need them: apply them first."
+          fi
+          echo "Terraform is applied."
+
+  # A merge deploys only when `deploy-on-merge` lets its author deploy, its lock files carry
+  # no major, its Terraform is applied, and nothing is held: a release carries every commit before it, so one on top
   # of a held release is held with it. Failing to open the issue fails the run, since a
   # hold nobody hears about would never deploy.
   gate:
     name: Gate (${{ inputs.environment }})
+    needs: terraform
+    if: ${{ !cancelled() }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 10
     concurrency:
       group: container-apps-deploy-gate-${{ github.repository }}-${{ inputs.environment }}-${{ inputs.app }}
       cancel-in-progress: false
+      queue: max # a dropped gate would neither deploy nor hold
     outputs:
       deploy: ${{ steps.gate.outputs.deploy }}
       resolves: ${{ steps.gate.outputs.resolves }}
@@ -247,7 +326,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       # pyproject sets only lower bounds, so a new major arrives inside "Lock file maintenance"
-      # and Renovate never calls it major: the uv.lock files decide. Read through the API, so no
+      # and Renovate never calls it major: the lock files decide. Read through the API, so no
       # code from the repo lands on this runner.
       - name: Find major updates
         id: majors
@@ -264,7 +343,13 @@ jobs:
           ATTEMPT: ${{ github.run_attempt }}
           INPUT_VERSION: ${{ inputs.version }}
           HELD: ${{ steps.pending.outputs.held-tag }}
+          DEPLOY_ON_MERGE: ${{ inputs.deploy-on-merge }}
         run: |
+          # Only `no-majors` reads more than uv.lock: `renovate` keeps its callers' behaviour.
+          LOCKS='uv\\.lock'
+          if [ "$DEPLOY_ON_MERGE" = no-majors ]; then
+            LOCKS='uv\\.lock|package-lock\\.json|packages\\.lock\\.json|go\\.mod'
+          fi
           version="${INPUT_VERSION#refs/tags/}"
           if [ "$EVENT" = "workflow_dispatch" ] || [ "$ATTEMPT" -gt 1 ]; then
             # Whether held is really ahead is the compare's call: sort -V puts v1.2.3-rc.1 after v1.2.3.
@@ -286,7 +371,8 @@ jobs:
 
           lock_files() {
             gh api "repos/$REPOSITORY/git/trees/$1?recursive=1" \
-              --jq '.tree[] | select(.type == "blob" and (.path | test("(^|/)uv\\.lock$"))) | .path'
+              --jq ".tree[] | select(.type == \"blob\" and (.path | test(\"(^|/)($LOCKS)\$\"))
+                and (.path | test(\"(^|/)tests?/.*(json|mod)\$\") | not)) | .path"
           }
           locks="$RUNNER_TEMP/locks"
           # A lock file new in this release has nothing to compare against.
@@ -300,7 +386,7 @@ jobs:
 
           # shellcheck disable=SC2016 # Python, not shell
           python3 -c '
-          import pathlib, re, sys, tomllib
+          import json, pathlib, re, sys, tomllib
 
           old_root, new_root = map(pathlib.Path, sys.argv[1:])
 
@@ -310,7 +396,24 @@ jobs:
               parts = tuple(int(p) for p in m.group().split(".")) if m else (0,)
               return parts[:1] if parts[0] or len(parts) == 1 else parts[:2]
 
+          def direct(path):
+              # The runtime packages the project asks for by name, in the other ecosystems.
+              text = path.read_text()
+              if path.name == "package-lock.json":
+                  pkgs = json.loads(text).get("packages", {})
+                  names = pkgs.get("", {}).get("dependencies", {})
+                  return {n: pkgs[f"node_modules/{n}"]["version"] for n in names
+                          if "version" in pkgs.get(f"node_modules/{n}", {})}
+              if path.name == "packages.lock.json":
+                  return {n: d["resolved"] for deps in json.loads(text).get("dependencies", {}).values()
+                          for n, d in deps.items() if d.get("type") == "Direct"}
+              # A Go major is a new module path: .../jwt/v5.
+              return {re.sub(r"(/|\.)v\d+$", "", m[1]): m[2] for m in
+                      re.finditer(r"^(?:require)?\s+([^\s()]+\.[^\s()]+) v(\S+)[ \t]*$", text, re.M)}
+
           def versions(path):
+              if path.name != "uv.lock":
+                  return direct(path)
               out = {}
               for pkg in tomllib.loads(path.read_text()).get("package", []):
                   src = pkg.get("source", {})
@@ -321,7 +424,7 @@ jobs:
                       out[pkg["name"]] = v
               return out
 
-          for new in sorted(new_root.rglob("uv.lock")):
+          for new in sorted(p for p in new_root.rglob("*") if p.is_file()):
               path = new.relative_to(new_root)
               if not (old_root / path).exists():
                   continue
@@ -348,6 +451,8 @@ jobs:
           ATTEMPT: ${{ github.run_attempt }}
           WORKFLOW: ${{ inputs.run-workflow }}
           DEPLOY_ON_MERGE: ${{ inputs.deploy-on-merge }}
+          WAIT_FOR_TERRAFORM: ${{ inputs.wait-for-terraform }}
+          TERRAFORM_HOLD: ${{ needs.terraform.outputs.hold || (inputs.wait-for-terraform != '' && needs.terraform.result != 'success' && 'The wait for Terraform failed, so its changes may not be applied.') || '' }}
           INPUT_VERSION: ${{ inputs.version }}
           MAJORS: ${{ steps.majors.outputs.found }}
           MAJORS_RANGE: ${{ steps.majors.outputs.range }}
@@ -360,8 +465,8 @@ jobs:
           MARKER: "<!-- deploy-pending:container-apps-deploy:${{ inputs.environment }}:${{ inputs.app }} -->"
         run: |
           case "$DEPLOY_ON_MERGE" in
-            renovate|all) ;;
-            *) echo "::error::inputs.deploy-on-merge must be 'renovate' or 'all'."; exit 1 ;;
+            renovate|no-majors|all) ;;
+            *) echo "::error::inputs.deploy-on-merge must be 'renovate', 'no-majors' or 'all'."; exit 1 ;;
           esac
           if ! [[ "$SKIP_TYPES" =~ ^[a-z\ ]*$ ]]; then
             echo "::error::inputs.skip-types must be lower-case words separated by spaces."
@@ -449,15 +554,18 @@ jobs:
               fi
               ;;
           esac
-          reason=""
-          if [ "$DEPLOY_ON_MERGE" != all ]; then
+          reason="$TERRAFORM_HOLD"
+          if [ "$DEPLOY_ON_MERGE" = renovate ]; then
             case "$author" in
               renovate*) ;;
-              *) reason="$author merged it, and a person's change goes live when they choose." ;;
+              *) reason="${reason:+$reason }$author merged it, and a person's change goes live when they choose." ;;
             esac
-            if [ "$MAJORS" = true ]; then
-              reason="${reason:+$reason }It carries major updates, which can break what tests don't cover."
-            fi
+          fi
+          if [ "$DEPLOY_ON_MERGE" != all ] && [ "$MAJORS" = true ]; then
+            reason="${reason:+$reason }It carries major updates, which can break what tests don't cover."
+          fi
+          # With `all`, only a wait for Terraform ever holds, and what follows it waits too.
+          if [ "$DEPLOY_ON_MERGE" != all ] || [ -n "$WAIT_FOR_TERRAFORM" ]; then
             if [ -n "$number" ] && [ "$held" != "$version" ]; then
               if [ -n "$held" ]; then
                 reason="${reason:+$reason }It includes \`$held\`, held before it, so everything since waits with it."
@@ -473,6 +581,12 @@ jobs:
           fi
 
           echo "deploy=false" >> "$GITHUB_OUTPUT"
+          # Releases can reach the gate out of order.
+          if [ -n "$HELD_TAG" ] && [ "$HELD_TAG" != "$version" ] &&
+            [ "$(printf '%s\n%s\n' "$HELD_TAG" "$version" | sort -V | tail -n 1)" = "$HELD_TAG" ]; then
+            echo "\`$version\` waits with the newer \`$HELD_TAG\`, already held in #$number." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           body="$RUNNER_TEMP/pending.md"
           {
             echo "$MARKER"
@@ -501,7 +615,8 @@ jobs:
   deploy:
     name: Deploy
     needs: gate
-    if: needs.gate.outputs.deploy == 'true'
+    # Without a status function, a failed wait would skip a deploy the gate let through.
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.deploy == 'true' }}
     concurrency:
       group: container-apps-deploy-${{ github.repository }}-${{ inputs.environment }}
       cancel-in-progress: false

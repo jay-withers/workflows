@@ -45,6 +45,15 @@ on:
           which closes once a later run applies them or finds none.
         type: boolean
         default: false
+      apply-on-merge:
+        description: >-
+          On a push to main, apply the saved plan too, unless it deletes or
+          replaces anything: that opens the `terraform-pending` issue and
+          waits for a run with `apply: true`. Plans the tip of main, not the
+          pushed commit, so a slow run never applies code a later merge
+          replaced. Ignored on every other event.
+        type: boolean
+        default: false
       drift:
         description: >-
           Drift check: plan only, record the result as an `OpsEvents_CL` row
@@ -106,14 +115,14 @@ on:
 
 jobs:
   deploy:
-    name: ${{ inputs.apply && 'Apply' || inputs.drift && 'Drift' || 'Plan' }} (${{ inputs.environment }})
+    name: ${{ (inputs.apply || (inputs.apply-on-merge && github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'Apply' || inputs.drift && 'Drift' || 'Plan' }} (${{ inputs.environment }})
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 150 # backstop; the plan and apply steps' own limits fire first
     environment: ${{ inputs.github-environment || inputs.environment }}
     # No permissions block: a job that requested `pull-requests: write` would refuse to start for an
     # apply caller that didn't grant it. Never cancel in progress: a killed apply leaves state locked.
     concurrency:
-      group: terraform-deploy-${{ github.repository }}-${{ inputs.directory }}-${{ inputs.environment }}-${{ inputs.apply && 'apply' || inputs.drift && 'drift' || github.ref }}
+      group: terraform-deploy-${{ github.repository }}-${{ inputs.directory }}-${{ inputs.environment }}-${{ (inputs.apply || (inputs.apply-on-merge && github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'apply' || inputs.drift && 'drift' || github.ref }}
       cancel-in-progress: false
     outputs:
       has-changes: ${{ steps.plan.outputs.has-changes }}
@@ -126,6 +135,7 @@ jobs:
       ARM_TENANT_ID: ${{ inputs.tenant-id || vars.AZURE_TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ inputs.subscription-id || vars.AZURE_SUBSCRIPTION_ID }}
       TF_IN_AUTOMATION: "true"
+      MERGE_APPLY: ${{ inputs.apply-on-merge && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
       # Audit mode: an inventory of where a job running with Owner-level rights connects.
       - name: Harden runner
@@ -150,7 +160,7 @@ jobs:
       # A re-run applies the original commit, undoing every change merged since: one deleted a Key
       # Vault (2026-12-16).
       - name: Refuse to apply from a re-run
-        if: inputs.apply && github.run_attempt != 1
+        if: (inputs.apply || env.MERGE_APPLY == 'true') && github.run_attempt != 1
         working-directory: .
         run: |
           echo "::error::A re-run applies the original commit, not the latest. Start a new run instead (Actions > this workflow > Run workflow)."
@@ -226,7 +236,22 @@ jobs:
             done
 
       - name: Checkout
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Empty is the default: the commit that triggered the run.
+          ref: ${{ env.MERGE_APPLY == 'true' && 'refs/heads/main' || '' }}
+
+      # Queued behind a merge's apply, it would undo that merge.
+      - name: Refuse to apply an old commit
+        if: inputs.apply && inputs.apply-on-merge && github.ref == 'refs/heads/main'
+        working-directory: .
+        run: |
+          tip="$(git ls-remote origin refs/heads/main | cut -f1)"
+          if [ "$tip" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::main has moved to ${tip:0:7} since this run was started. Read the latest plan, then start a new run."
+            exit 1
+          fi
 
       # After checkout, which would remove the credentials file the action writes.
       - name: Authenticate to Google Cloud
@@ -334,6 +359,7 @@ jobs:
         id: destroys
         if: steps.plan.outputs.has-changes == 'true'
         run: |
+          set -o pipefail # a failed `terraform show` must not read as no deletes
           list="$RUNNER_TEMP/destroys.txt"
           terraform show -json tfplan \
             | jq -r '.resource_changes[]? | select(.change.actions | index("delete"))
@@ -342,6 +368,26 @@ jobs:
           echo "count=$(wc -l < "$list" | tr -d ' ')" >> "$GITHUB_OUTPUT"
           echo "list=$list" >> "$GITHUB_OUTPUT"
           while read -r line; do echo "::warning::Plan deletes $line"; done < "$list"
+
+      - name: Apply or hold
+        id: decide
+        if: steps.plan.outputs.has-changes == 'true'
+        env:
+          APPLY: ${{ inputs.apply }}
+          DESTROY_COUNT: ${{ steps.destroys.outputs.count }}
+        run: |
+          apply=false
+          if [ "$APPLY" = "true" ]; then
+            apply=true
+          elif [ "$MERGE_APPLY" = "true" ]; then
+            # Exactly 0: an empty count holds.
+            if [ "$DESTROY_COUNT" = "0" ]; then
+              apply=true
+            else
+              echo "::notice::Not applied: the plan deletes or replaces ${DESTROY_COUNT:-an unknown number of} resource(s), so it waits for a person."
+            fi
+          fi
+          echo "apply=$apply" >> "$GITHUB_OUTPUT"
 
       # 60,000 bytes keeps the comment under GitHub's 65,536-character limit.
       - name: Render plan
@@ -353,7 +399,7 @@ jobs:
           TITLE: "Terraform plan: `${{ inputs.directory }}` (${{ inputs.environment }})"
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           # On a PR, github.sha is the merge commit, which isn't on the branch.
-          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SHA: ${{ github.event.pull_request.head.sha || steps.checkout.outputs.commit || github.sha }}
         run: |
           body="$RUNNER_TEMP/plan.md"
           {
@@ -410,7 +456,7 @@ jobs:
           fi
 
       - name: Terraform apply
-        if: inputs.apply && steps.plan.outputs.has-changes == 'true'
+        if: steps.decide.outputs.apply == 'true'
         # An Azure gateway can take 45 minutes; this only stops a hang running for six hours.
         timeout-minutes: 90
         env:
@@ -422,19 +468,20 @@ jobs:
       # merges only refresh the body, so it doesn't email on every merge.
       - name: Track pending changes
         if: always() && github.event_name != 'pull_request' && !inputs.drift && job.status == 'success'
-        continue-on-error: true
+        # On a merge this issue is what stops the app deploying, so failing to write it fails the run.
+        continue-on-error: ${{ env.MERGE_APPLY != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
-          APPLY: ${{ inputs.apply }}
+          APPLY: ${{ steps.decide.outputs.apply }}
           HAS_CHANGES: ${{ steps.plan.outputs.has-changes }}
           DESTROY_COUNT: ${{ steps.destroys.outputs.count }}
           DESTROY_LIST: ${{ steps.destroys.outputs.list }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           TITLE: "Terraform changes pending apply to ${{ inputs.environment }} (${{ inputs.directory }})"
           MARKER: "<!-- terraform-pending:${{ inputs.directory }}:${{ inputs.environment }} -->"
-          REF: ${{ github.sha }}
+          REF: ${{ steps.checkout.outputs.commit || github.sha }}
         run: |
           label=terraform-pending
           existing="$(gh issue list -R "$REPOSITORY" --label "$label" --state open \
@@ -475,8 +522,9 @@ jobs:
       # A clean plan closes a stale apply-failed issue. GitHub emails a failed run only to whoever
       # triggered it, usually Renovate, so the issue is how anyone hears.
       - name: Report the outcome as an issue
-        if: always() && github.event_name != 'pull_request' && job.status != 'cancelled' && (inputs.apply || steps.plan.outputs.has-changes == 'false')
+        if: always() && github.event_name != 'pull_request' && job.status != 'cancelled' && (inputs.apply || steps.decide.outputs.apply == 'true' || steps.plan.outputs.has-changes == 'false' || (env.MERGE_APPLY == 'true' && job.status == 'failure'))
         continue-on-error: true
+        working-directory: . # `directory` doesn't exist if the checkout failed
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -486,7 +534,7 @@ jobs:
           WHAT: "Terraform apply of `${{ inputs.directory }}` to ${{ inputs.environment }}"
           TITLE: "Terraform apply to ${{ inputs.environment }} failed (${{ inputs.directory }})"
           MARKER: "<!-- deploy-failed:terraform-deploy:${{ inputs.directory }}:${{ inputs.environment }} -->"
-          REF: ${{ github.sha }}
+          REF: ${{ steps.checkout.outputs.commit || github.sha }}
         run: |
           label=deploy-failed
           existing="$(gh issue list -R "$REPOSITORY" --label "$label" --state open \
@@ -609,7 +657,7 @@ jobs:
           TF_ENVIRONMENT: ${{ inputs.environment }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           MARKER: "<!-- drift:${{ inputs.directory }}:${{ inputs.environment }} -->"
-          REF: ${{ github.sha }}
+          REF: ${{ steps.checkout.outputs.commit || github.sha }}
         run: |
           label=drift
           existing="$(gh issue list -R "$REPOSITORY" --label "$label" --state open --json number,title,body \

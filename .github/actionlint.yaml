@@ -1,5 +1,7 @@
-# actionlint doesn't know GitHub's `$/` self-reference yet (rhysd/actionlint#780).
+# actionlint doesn't know GitHub's `$/` self-reference (rhysd/actionlint#780) or
+# concurrency's `queue` yet.
 paths:
   .github/workflows/container-apps-deploy.yml:
     ignore:
       - 'reusable workflow call "\$/\.github/workflows/container-apps-deploy-stages\.yml" at "uses" is not following the format'
+      - 'unexpected key "queue" for "concurrency" section'
