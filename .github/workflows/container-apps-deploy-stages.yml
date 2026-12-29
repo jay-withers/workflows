@@ -92,6 +92,10 @@ on:
         description: The tag the issue held when the gate checked it (the gate's output).
         type: string
         default: ""
+    outputs:
+      smoked:
+        description: "`success` when the smoke test ran and passed."
+        value: ${{ jobs.test.outputs.smoked }}
 
 jobs:
   deploy:
@@ -660,9 +664,9 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           RESULT: ${{ steps.outcome.outputs.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          WHAT: "Deploy to ${{ inputs.environment }}"
-          TITLE: "Deploy to ${{ inputs.environment }} failed"
-          MARKER: "<!-- deploy-failed:container-apps-deploy:${{ inputs.environment }} -->"
+          WHAT: "Deploy to ${{ inputs.environment }}${{ inputs.app && format(' ({0})', inputs.app) || '' }}"
+          TITLE: "Deploy to ${{ inputs.environment }} failed${{ inputs.app && format(' ({0})', inputs.app) || '' }}"
+          MARKER: "<!-- deploy-failed:container-apps-deploy:${{ inputs.environment }}${{ inputs.app && format(':{0}', inputs.app) || '' }} -->"
           REF: ${{ inputs.version }}
           CAUSE: ${{ steps.outcome.outputs.cause }}
           ROLLBACK_OUTCOME: ${{ steps.outcome.outputs.outcome }}
