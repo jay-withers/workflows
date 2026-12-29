@@ -156,6 +156,13 @@ on:
         description: Runner label.
         type: string
         default: ubuntu-latest
+    outputs:
+      deployed:
+        description: >-
+          `true` when this version went live and its smoke test ran and passed. A release that was
+          held, superseded or never smoke-tested leaves the run green too, so a later job that
+          must follow a real deploy checks this.
+        value: ${{ jobs.deploy.outputs.smoked == 'success' }}
 
 jobs:
   # One merge can change the app and the infrastructure it needs. Apart from the gate, whose
@@ -618,7 +625,8 @@ jobs:
     # Without a status function, a failed wait would skip a deploy the gate let through.
     if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.deploy == 'true' }}
     concurrency:
-      group: container-apps-deploy-${{ github.repository }}-${{ inputs.environment }}
+      # With the app, or one app's waiting deploy would cancel another's.
+      group: container-apps-deploy-${{ github.repository }}-${{ inputs.environment }}${{ inputs.app && format('-{0}', inputs.app) || '' }}
       cancel-in-progress: false
     # `$/` is this repository at this file's commit; actionlint.yaml ignores this line (rhysd/actionlint#780).
     uses: $/.github/workflows/container-apps-deploy-stages.yml

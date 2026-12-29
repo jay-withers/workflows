@@ -325,7 +325,9 @@ The deploy runs as separate jobs (v1.42.0+), so the run's graph shows where it s
 
 To redeploy after a failure, run cd-publish by hand with the tag. *Re-run failed jobs* re-runs only the stages that failed and those after them, never Deploy, so it can't land the release: after a failed smoke test and a good rollback it would smoke-test the release against the rolled-back version and roll back again.
 
-They live in [`container-apps-deploy-stages.yml`](.github/workflows/container-apps-deploy-stages.yml), which the `deploy` job calls through GitHub's `$/` self-reference (this repository at the caller's pinned commit). It is internal: call `container-apps-deploy.yml`, never it. actionlint doesn't know `$/` yet ([rhysd/actionlint#780](https://github.com/rhysd/actionlint/issues/780)), so [`.github/actionlint.yaml`](.github/actionlint.yaml) ignores that one call (and the gate's `queue: max`).
+The `deployed` output is `true` only when the version went live and its smoke test ran and passed. A held, superseded or untested release leaves the run green too, so a job that must follow a real deploy needs `if: needs.deploy.outputs.deployed == 'true'`.
+
+The stages live in [`container-apps-deploy-stages.yml`](.github/workflows/container-apps-deploy-stages.yml), which the `deploy` job calls through GitHub's `$/` self-reference (this repository at the caller's pinned commit). It is internal: call `container-apps-deploy.yml`, never it. actionlint doesn't know `$/` yet ([rhysd/actionlint#780](https://github.com/rhysd/actionlint/issues/780)), so [`.github/actionlint.yaml`](.github/actionlint.yaml) ignores that one call (and the gate's `queue: max`).
 
 ### Container Apps deploy inputs
 
@@ -348,7 +350,7 @@ They live in [`container-apps-deploy-stages.yml`](.github/workflows/container-ap
 | `wait-for-terraform` | `""` | (v1.50.0+) The caller's Terraform workflow file, `cd-terraform.yml`, where it applies on merge: a merge's deploy waits for it, and is held while Terraform is held or failed. Needs `actions: read` |
 | `skip-types` | `docs style test ci chore` | Conventional Commit types whose release, when a person authored it, needs no deploy: it neither deploys nor holds, and goes live with the next release (v1.43.0+). Every commit since the previous release must be one of these or Renovate's; a `(deps)` scope, a breaking `!` or a major update never skips. Empty turns it off |
 | `run-workflow` | `cd-publish` | The workflow the `deploy-pending` issue says to run by hand with the tag |
-| `app` | repo name | Recorded as `App` in the deploy event |
+| `app` | repo name | Recorded as `App` in the deploy event. Also keeps the deploy lock and the `deploy-pending` and `deploy-failed` issues apart, so set it on the second of two deploys to one environment |
 | `verify-images` | `""` | Image references without a tag, whitespace-separated. Each must carry build provenance from `docker.yml` for this repo at `version`, or nothing deploys. Empty skips the check |
 | `runs-on` | `ubuntu-latest` | Runner label |
 
