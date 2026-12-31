@@ -45,7 +45,7 @@ tests/terraform/              the sample module _self_ci.yml runs terraform.yml 
 scripts/
   smoke.sh                    the post-deploy smoke test every app's `make smoke` fetches at its pinned SHA
   smoke-cloud-run.sh          the same for Cloud Run (`cloud: gcp`): services and jobs via gcloud
-  tests/                      tests for smoke-cloud-run.sh (stub gcloud, curl and uv on PATH), terraform-deploy.yml's `TF_VAR_*` steps, docker.yml's Trivy install and Report steps, and every label description's length (`make test`, and a pre-commit hook)
+  tests/                      tests for smoke-cloud-run.sh (stub gcloud, curl and uv on PATH), terraform-deploy.yml's `TF_VAR_*` steps, docker.yml's Trivy install and Report steps, and every label the workflows create (`make test`, and a pre-commit hook)
 ```
 
 `scripts/smoke.sh` and `scripts/smoke-cloud-run.sh` are consumed at the
@@ -188,8 +188,9 @@ The workflows have no test suite, apart from `tests/go`, `tests/node`,
 `go.yml`, `node.yml`, `dotnet.yml` and `terraform.yml` against on every PR.
 `scripts/smoke-cloud-run.sh`, `terraform-deploy.yml`'s `TF_VAR_*` steps and
 `docker.yml`'s Trivy install and Report steps have tests in `scripts/tests/`
-(`make test`; the `script-tests` pre-commit hook runs them in CI), as does the
-100-character limit on every label description a workflow creates; `scripts/smoke.sh` has none yet. Before opening a PR:
+(`make test`; the `script-tests` pre-commit hook runs them in CI), as does every
+label a workflow creates (its description's 100-character limit, and that an
+error creating it is logged); `scripts/smoke.sh` has none yet. Before opening a PR:
 
 - `make pre-commit` runs every hook, including actionlint, shellcheck on the
   inline scripts, zizmor and gitleaks. `make lint` runs actionlint alone.
