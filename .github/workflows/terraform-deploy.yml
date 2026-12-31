@@ -371,6 +371,8 @@ jobs:
           ENVIRONMENT_FILES: ${{ inputs.environment-files }}
           GITHUB_TOKEN: ${{ secrets.TF_GITHUB_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PORT_CLIENT_ID: ${{ secrets.PORT_CLIENT_ID }}
+          PORT_CLIENT_SECRET: ${{ secrets.PORT_CLIENT_SECRET }}
         run: |
           var_file=()
           if [ "$ENVIRONMENT_FILES" = "true" ]; then
@@ -496,6 +498,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.TF_GITHUB_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PORT_CLIENT_ID: ${{ secrets.PORT_CLIENT_ID }}
+          PORT_CLIENT_SECRET: ${{ secrets.PORT_CLIENT_SECRET }}
         run: terraform apply -input=false -no-color tfplan
 
       # A merge's plan with changes becomes a `terraform-pending` issue for a human to apply. Later
