@@ -232,7 +232,35 @@ jobs:
       # A PR fails on fixable findings at `scan-fail-on`, the only kind it can act on; a publish never
       # fails, since the image is already pushed. Unpinned, as in dev-containers' cd-scan.
       - name: Install Trivy
+        id: trivy-1
         if: inputs.scan && (inputs.push || !contains(inputs.platforms, ','))
+        # A brief GitHub outage fails the lookup of the latest release.
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: latest # zizmor: ignore[unpinned-tools]
+
+      - name: Pause before Trivy install attempt 2
+        if: steps.trivy-1.outcome == 'failure'
+        run: sleep 15
+
+      - name: Install Trivy (attempt 2)
+        id: trivy-2
+        if: steps.trivy-1.outcome == 'failure'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: latest # zizmor: ignore[unpinned-tools]
+
+      - name: Pause before Trivy install attempt 3
+        if: steps.trivy-2.outcome == 'failure'
+        run: sleep 30
+
+      - name: Install Trivy (attempt 3)
+        if: steps.trivy-2.outcome == 'failure'
+        timeout-minutes: 3
         uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
         with:
           version: latest # zizmor: ignore[unpinned-tools]
@@ -563,13 +591,14 @@ jobs:
         run: |
           label=build-failed
           if ! existing="$(gh issue list -R "$REPOSITORY" --label "$label" --state open \
-            --json number,body --jq ".[] | select(.body | contains(\"$MARKER\")) | .number" 2>&1 | head -1)"; then
+            --json number,body --jq "[.[] | select(.body | contains(\"$MARKER\"))][0].number // empty" 2>&1)"; then
             echo "::warning::Could not read issues (grant issues: write): $existing"
             exit 0
           fi
           if [ "$OUTCOME" = "failure" ]; then
-            gh label create "$label" -R "$REPOSITORY" --color B60205 \
-              --description "The image no longer builds, passes Trivy, or matches mise.toml's Python, Node or .NET on main. Closed by the next success." 2>/dev/null || true
+            gh label create "$label" -R "$REPOSITORY" --force --color B60205 \
+              --description "An image build on main failed. Closed by the next success." ||
+              echo "::warning::Could not create or update the $label label (error above)."
             if [ -n "$existing" ]; then
               gh issue comment "$existing" -R "$REPOSITORY" --body "Failed again: $RUN_URL" > /dev/null
             else
