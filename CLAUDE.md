@@ -45,7 +45,7 @@ tests/terraform/              the sample module _self_ci.yml runs terraform.yml 
 scripts/
   smoke.sh                    the post-deploy smoke test every app's `make smoke` fetches at its pinned SHA
   smoke-cloud-run.sh          the same for Cloud Run (`cloud: gcp`): services and jobs via gcloud
-  tests/                      tests for smoke-cloud-run.sh (stub gcloud, curl and uv on PATH), terraform-deploy.yml's `TF_VAR_*` steps, docker.yml's Trivy install and Report steps, and every label the workflows create (`make test`, and a pre-commit hook)
+  tests/                      tests for smoke-cloud-run.sh (stub gcloud, curl and uv on PATH), terraform-deploy.yml's `TF_VAR_*` steps, docker.yml's Trivy install and Report steps, the deploy workflows' issue steps, and every label the workflows create (`make test`, and a pre-commit hook)
 ```
 
 `scripts/smoke.sh` and `scripts/smoke-cloud-run.sh` are consumed at the
@@ -133,8 +133,8 @@ Read it before changing the workflow, and keep it current.
 - **`terraform-deploy.yml` has no self-test** (2026-11-30). It needs Azure
   OIDC and real state, which this repo doesn't have. `terraform.yml` is
   self-tested against `tests/terraform`; the deploy path is proven by
-  callers' plans on the new pin. Only its `TF_VAR_*` export steps have
-  tests, which run their inline shell from the workflow file.
+  callers' plans on the new pin. Only its `TF_VAR_*` export steps and its
+  issue steps have tests, which run their inline shell from the workflow file.
 - **"Renovate's" means `commit.author.name` starts with `renovate`**
   (2026-12-01), in `container-apps-deploy.yml` on both the merge path (the
   released commit) and the close path (every commit from the deployed tag to
@@ -186,8 +186,9 @@ Read it before changing the workflow, and keep it current.
 The workflows have no test suite, apart from `tests/go`, `tests/node`,
 `tests/dotnet` and `tests/terraform`, the samples that `_self_ci.yml` runs
 `go.yml`, `node.yml`, `dotnet.yml` and `terraform.yml` against on every PR.
-`scripts/smoke-cloud-run.sh`, `terraform-deploy.yml`'s `TF_VAR_*` steps and
-`docker.yml`'s Trivy install and Report steps have tests in `scripts/tests/`
+`scripts/smoke-cloud-run.sh`, `terraform-deploy.yml`'s `TF_VAR_*` steps,
+`docker.yml`'s Trivy install and Report steps, and the issue steps in
+`terraform-deploy.yml` and `container-apps-deploy-stages.yml` have tests in `scripts/tests/`
 (`make test`; the `script-tests` pre-commit hook runs them in CI), as does every
 label a workflow creates (its description's 100-character limit, and that an
 error creating it is logged); `scripts/smoke.sh` has none yet. Before opening a PR:
