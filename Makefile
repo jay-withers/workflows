@@ -21,6 +21,9 @@ actionlint: ## Lint GitHub workflows
 test: ## Run the scripts' tests
 	scripts/tests/smoke-cloud-run.test.sh
 	scripts/tests/terraform-deploy-inputs.test.sh
+	scripts/tests/docker-report.test.sh
+	scripts/tests/docker-trivy-install.test.sh
+	scripts/tests/label-descriptions.test.sh
 
 pre-commit: ## Run all pre-commit hooks against the full repo
 	pre-commit run --all-files --show-diff-on-failure
