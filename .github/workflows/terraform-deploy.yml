@@ -522,8 +522,19 @@ jobs:
           REF: ${{ steps.checkout.outputs.commit || github.sha }}
         run: |
           label=terraform-pending
-          existing="$(gh issue list -R "$REPOSITORY" --label "$label" --state open \
-            --json number,body --jq ".[] | select(.body | contains(\"$MARKER\")) | .number" | head -1)"
+          find_issue() {
+            gh issue list -R "$REPOSITORY" --label "$label" --state open \
+              --json number,body --jq "[.[] | select(.body | contains(\"$MARKER\"))][0].number // empty"
+          }
+          # An unreadable list is not an empty one: opening an issue on it would duplicate.
+          if ! existing="$(find_issue || { sleep 10; find_issue; } || { sleep 20; find_issue; })"; then
+            if [ "$HAS_CHANGES" = "true" ] && [ "$APPLY" != "true" ]; then
+              echo "::error::Could not read the $label issues (error above), so these changes are not recorded."
+              exit 1
+            fi
+            echo "::warning::Could not read the $label issues (error above), so an open one may be out of date."
+            exit 0
+          fi
 
           if [ "$HAS_CHANGES" = "true" ] && [ "$APPLY" != "true" ]; then
             summary="$(grep -E '^Plan:|^Changes to Outputs:' "$RUNNER_TEMP/plan.txt" | head -1)"
@@ -576,8 +587,15 @@ jobs:
           REF: ${{ steps.checkout.outputs.commit || github.sha }}
         run: |
           label=deploy-failed
-          existing="$(gh issue list -R "$REPOSITORY" --label "$label" --state open \
-            --json number,body --jq ".[] | select(.body | contains(\"$MARKER\")) | .number" | head -1)"
+          find_issue() {
+            gh issue list -R "$REPOSITORY" --label "$label" --state open \
+              --json number,body --jq "[.[] | select(.body | contains(\"$MARKER\"))][0].number // empty"
+          }
+          # An unreadable list is not an empty one: opening an issue on it would duplicate.
+          if ! existing="$(find_issue || { sleep 10; find_issue; } || { sleep 20; find_issue; })"; then
+            echo "::warning::Could not read the $label issues (error above), so this result is not reported."
+            exit 0
+          fi
           if [ "$OUTCOME" = "failure" ]; then
             gh label create "$label" -R "$REPOSITORY" --force --color B60205 \
               --description "A deploy on main failed. Closed by the next success." ||
@@ -700,8 +718,11 @@ jobs:
           REF: ${{ steps.checkout.outputs.commit || github.sha }}
         run: |
           label=drift
-          existing="$(gh issue list -R "$REPOSITORY" --label "$label" --state open --json number,title,body \
-            --jq ".[] | select(.body | contains(\"$MARKER\")) | \"\(.number)\t\(.title)\"" | head -1)"
+          if ! existing="$(gh issue list -R "$REPOSITORY" --label "$label" --state open --json number,title,body \
+            --jq "[.[] | select(.body | contains(\"$MARKER\"))][0] // empty | \"\(.number)\t\(.title)\"")"; then
+            echo "::warning::Could not read the $label issues (error above), so the next drift check reports this."
+            exit 0
+          fi
           number="${existing%%$'\t'*}"
           old_title="${existing#*$'\t'}"
           case "$STATUS" in

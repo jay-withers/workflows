@@ -25,6 +25,7 @@ test: ## Run the scripts' tests
 	scripts/tests/docker-trivy-install.test.sh
 	scripts/tests/label-descriptions.test.sh
 	scripts/tests/label-errors.test.sh
+	scripts/tests/issue-lookup.test.sh
 
 pre-commit: ## Run all pre-commit hooks against the full repo
 	pre-commit run --all-files --show-diff-on-failure
