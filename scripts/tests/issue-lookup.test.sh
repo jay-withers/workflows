@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the deploy workflows' issue steps, their own inline shell, against a stub gh whose
-# `issue list` can fail: an unreadable list must not read as "no issue yet".
+# `issue list` can fail: an unreadable list must not quietly read as "no issue yet".
 set -uo pipefail
 
 workflows="$(cd "$(dirname "$0")/../.." && pwd)/.github/workflows"
@@ -69,6 +69,7 @@ check() {
 opens_one() { setup; "$1" && called "issue create"; }
 updates_the_open_one() { setup; open_issue; "$1" && called "issue $2 7" && ! called "issue create"; }
 retries() { setup 2; open_issue; "$1" && called "issue $2 7" && ! called "issue create"; }
+still_reports() { setup 99; "$1" && grep -q "^::warning::" "$stub/log" && called "issue create"; }
 warns() { setup 99; open_issue; "$1" && grep -q "^::warning::" "$stub/log" && ! called "issue create"; }
 closes() { setup; open_issue; "$1" "$2" && called "issue close 7"; }
 
@@ -83,19 +84,10 @@ check "deploy_failed: retries the lookup" retries deploy_failed comment
 check "apply_failed: retries the lookup" retries apply_failed comment
 check "pending: retries the lookup" retries pending edit
 
-check "deploy_failed: an unreadable list warns and opens nothing" warns deploy_failed
-check "apply_failed: an unreadable list warns and opens nothing" warns apply_failed
-check "drift: an unreadable list warns and opens nothing" warns drift
-
-fails_when_it_cannot_hold() {
-  setup 99
-  pending
-  [[ $? == 1 ]] && grep -q "^::error::" "$stub/log" && ! called "issue create"
-}
-check "pending: an unreadable list fails the step" fails_when_it_cannot_hold
-
-warns_once_applied() { setup 99; pending true && grep -q "^::warning::" "$stub/log"; }
-check "pending: an unreadable list after an apply only warns" warns_once_applied
+for report in deploy_failed apply_failed pending; do
+  check "$report: a list that stays unreadable warns, and still opens an issue" still_reports "$report"
+done
+check "drift: an unreadable list warns, and leaves it to the next check" warns drift
 
 echo "issue-lookup: $passed passed, $failed failed"
 ((failed == 0))
