@@ -756,7 +756,7 @@ Notes:
 
 ### Vulnerability scanning
 
-Every build is scanned with [Trivy](https://trivy.dev/): a pull request build is loaded locally and scanned, a publish is scanned from the registry. Findings of every severity are uploaded to the repo's **Security** tab (code scanning, category `trivy-<image>`), where repo-agent's weekly digest reads them.
+Every build is scanned with [Trivy](https://trivy.dev/): a pull request build is loaded locally and scanned, a publish is scanned from the registry. Installing Trivy is tried up to three times, so a brief GitHub outage doesn't fail the build. Findings of every severity are uploaded to the repo's **Security** tab (code scanning, category `trivy-<image>`), where repo-agent's weekly digest reads them.
 
 A **pull request fails** on `scan-fail-on` severities (CRITICAL and HIGH by default) **that have a fix available**: the one kind of finding a PR can act on, by bumping the base image or the package, and the kind Renovate would otherwise auto-merge. Unfixed findings never block. A **publish never fails** on a finding, because the image is already pushed and failing would only skip deploying whatever else the release carries. Accepted risks go in a `.trivyignore` at the repo root (one CVE ID per line, with a comment saying why).
 
@@ -913,7 +913,7 @@ Tools are pinned in [`mise.toml`](mise.toml): set up a machine once with [jay-wi
 ```sh
 make install     # install mise tools (mise.toml) and the pre-commit git hook
 make lint        # actionlint (falls back to docker if not installed)
-make test        # the scripts' tests (stub gcloud, curl and uv on PATH)
+make test        # the scripts' tests, and those of some workflows' inline steps
 make pre-commit  # run all pre-commit hooks against the full repo, the scripts' tests included
 ```
 
