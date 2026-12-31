@@ -10,6 +10,7 @@ passed=0 failed=0
 #   labels/<name>     a label the repo has, holding its description
 #   issues.json       the repo's open issues
 #   label-error       makes `gh label create` fail with this message
+#   list-error        the same for `gh issue list`
 setup() {
   stub="$(mktemp -d)"
   mkdir "$stub/bin" "$stub/labels"
@@ -32,7 +33,9 @@ while (($#)); do
 done
 fail() { echo "$1" >&2; exit 1; }
 case "$command" in
-  "issue list") jq -r "$filter" "$STUB/issues.json" ;;
+  "issue list")
+    [[ ! -f "$STUB/list-error" ]] || fail "$(<"$STUB/list-error")"
+    jq -r "$filter" "$STUB/issues.json" ;;
   "label create")
     [[ ! -f "$STUB/label-error" ]] || fail "$(<"$STUB/label-error")"
     ((${#description} <= 100)) || fail "HTTP 422: Validation Failed: description is too long (maximum is 100 characters)"
@@ -98,6 +101,13 @@ test_a_label_error_still_updates_the_open_issue() {
   report failure && called "issue comment 7" && grep -q "^::warning::" "$stub/log"
 }
 check "a label error still updates the open issue" test_a_label_error_still_updates_the_open_issue
+
+test_unreadable_issues_are_a_warning() {
+  setup
+  echo "HTTP 403: Resource not accessible by integration" >"$stub/list-error"
+  report failure && grep -q "^::warning::Could not read issues.*HTTP 403" "$stub/log" && ! called "issue comment"
+}
+check "unreadable issues are a warning" test_unreadable_issues_are_a_warning
 
 echo "docker-report: $passed passed, $failed failed"
 ((failed == 0))

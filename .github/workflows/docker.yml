@@ -588,7 +588,7 @@ jobs:
         run: |
           label=build-failed
           if ! existing="$(gh issue list -R "$REPOSITORY" --label "$label" --state open \
-            --json number,body --jq ".[] | select(.body | contains(\"$MARKER\")) | .number" 2>&1 | head -1)"; then
+            --json number,body --jq "[.[] | select(.body | contains(\"$MARKER\"))][0].number // empty" 2>&1)"; then
             echo "::warning::Could not read issues (grant issues: write): $existing"
             exit 0
           fi
