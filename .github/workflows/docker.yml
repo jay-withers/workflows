@@ -236,6 +236,7 @@ jobs:
         if: inputs.scan && (inputs.push || !contains(inputs.platforms, ','))
         # A brief GitHub outage fails the lookup of the latest release.
         continue-on-error: true
+        timeout-minutes: 3
         uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
         with:
           version: latest # zizmor: ignore[unpinned-tools]
@@ -248,6 +249,7 @@ jobs:
         id: trivy-2
         if: steps.trivy-1.outcome == 'failure'
         continue-on-error: true
+        timeout-minutes: 3
         uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
         with:
           version: latest # zizmor: ignore[unpinned-tools]
@@ -258,6 +260,7 @@ jobs:
 
       - name: Install Trivy (attempt 3)
         if: steps.trivy-2.outcome == 'failure'
+        timeout-minutes: 3
         uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
         with:
           version: latest # zizmor: ignore[unpinned-tools]
