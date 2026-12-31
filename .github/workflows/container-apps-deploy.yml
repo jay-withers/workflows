@@ -606,8 +606,9 @@ jobs:
             fi
             echo "Deploy it by running **$WORKFLOW** from the Actions tab (*Run workflow*) with version \`$version\`. This issue closes itself once that deploy succeeds. Held by: $RUN_URL"
           } > "$body"
-          gh label create "$label" -R "$REPOSITORY" --color FBCA04 \
-            --description "A release on main waiting to be deployed. Closed by deploying it." 2>/dev/null || true
+          gh label create "$label" -R "$REPOSITORY" --force --color FBCA04 \
+            --description "A release on main waiting to be deployed. Closed by deploying it." ||
+            echo "::warning::Could not create or update the $label label (error above)."
           if [ -n "$number" ]; then
             gh issue edit "$number" -R "$REPOSITORY" --body-file "$body" > /dev/null
           else

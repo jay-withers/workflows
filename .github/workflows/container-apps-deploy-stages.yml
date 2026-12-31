@@ -676,8 +676,9 @@ jobs:
           existing="$(gh issue list -R "$REPOSITORY" --label "$label" --state open \
             --json number,body --jq ".[] | select(.body | contains(\"$MARKER\")) | .number" | head -1)"
           if [ "$RESULT" != success ] && [ "$RESULT" != untested ]; then
-            gh label create "$label" -R "$REPOSITORY" --color B60205 \
-              --description "A deploy on main failed. Closed by the next success." 2>/dev/null || true
+            gh label create "$label" -R "$REPOSITORY" --force --color B60205 \
+              --description "A deploy on main failed. Closed by the next success." ||
+              echo "::warning::Could not create or update the $label label (error above)."
             if [ -n "$existing" ]; then
               gh issue comment "$existing" -R "$REPOSITORY" --body "Failed again: $RUN_URL (\`$REF\`)${CAUSE:+: $CAUSE}${ROLLBACK_OUTCOME:+, $ROLLBACK_OUTCOME}" > /dev/null
             else

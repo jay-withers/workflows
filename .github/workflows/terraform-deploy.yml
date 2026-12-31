@@ -545,8 +545,9 @@ jobs:
               fi
               echo "Review the plan in the [latest run]($RUN_URL), then apply it by running **${GITHUB_WORKFLOW}** from the Actions tab (*Run workflow*). This issue closes itself once nothing is left to apply."
             } > "$body"
-            gh label create "$label" -R "$REPOSITORY" --color 0E8A16 \
-              --description "Terraform changes on main waiting to be applied. Closed by the next apply." 2>/dev/null || true
+            gh label create "$label" -R "$REPOSITORY" --force --color 0E8A16 \
+              --description "Terraform changes on main waiting to be applied. Closed by the next apply." ||
+              echo "::warning::Could not create or update the $label label (error above)."
             if [ -n "$existing" ]; then
               gh issue edit "$existing" -R "$REPOSITORY" --body-file "$body" > /dev/null
             else
@@ -578,8 +579,9 @@ jobs:
           existing="$(gh issue list -R "$REPOSITORY" --label "$label" --state open \
             --json number,body --jq ".[] | select(.body | contains(\"$MARKER\")) | .number" | head -1)"
           if [ "$OUTCOME" = "failure" ]; then
-            gh label create "$label" -R "$REPOSITORY" --color B60205 \
-              --description "A deploy on main failed. Closed by the next success." 2>/dev/null || true
+            gh label create "$label" -R "$REPOSITORY" --force --color B60205 \
+              --description "A deploy on main failed. Closed by the next success." ||
+              echo "::warning::Could not create or update the $label label (error above)."
             if [ -n "$existing" ]; then
               gh issue comment "$existing" -R "$REPOSITORY" --body "Failed again: $RUN_URL (\`$REF\`)" > /dev/null
             else
@@ -717,8 +719,9 @@ jobs:
                 "@$OWNER The nightly drift check $found (as of \`${REF:0:7}\`)." \
                 "Run: $RUN_URL" \
                 "$next This issue closes itself when a later drift check finds no changes.")"
-              gh label create "$label" -R "$REPOSITORY" --color FBCA04 \
-                --description "The nightly drift check found unmerged changes or couldn't plan. Closed by the next clean check." 2>/dev/null || true
+              gh label create "$label" -R "$REPOSITORY" --force --color FBCA04 \
+                --description "The nightly drift check found unmerged changes or couldn't plan. Closed by the next clean check." ||
+                echo "::warning::Could not create or update the $label label (error above)."
               if [ -z "$number" ]; then
                 gh issue create -R "$REPOSITORY" --title "$title" --label "$label" --body "$body" > /dev/null
               elif [ "$old_title" != "$title" ]; then
